@@ -8,6 +8,7 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import Dashboard from './components/Dashboard';
 import LoginPage from './components/LoginPage';
+import MadrasahLogo from './components/MadrasahLogo';
 import { auth } from './firebase';
 
 // Ambil bagian depan email sebagai nama sementara hingga profil guru tersedia
@@ -18,7 +19,7 @@ function getNamaSementara(email: string | null): string {
 }
 
 const VIEW_TRANSITION = {
-  duration: 0.24,
+  duration: 0.22,
   ease: [0.16, 1, 0.3, 1] as const,
 };
 
@@ -48,34 +49,22 @@ export default function App() {
             key="loading"
             initial={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: 'easeOut' }}
-            className="min-h-dvh w-full bg-[#FAF8F8] flex items-center justify-center px-4"
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+            className="min-h-dvh w-full bg-bg-page flex items-center justify-center px-4"
           >
             <div
               role="status"
               aria-live="polite"
               className="flex flex-col items-center gap-4 text-center"
             >
-              <div className="flex items-center gap-2.5">
-                <div
-                  className="w-10 h-10 rounded-xl bg-[#7A1C24] text-white flex items-center justify-center shadow-[0_6px_16px_-4px_rgba(122,28,36,0.3)]"
-                  aria-hidden="true"
-                >
-                  <span className="font-[family-name:var(--font-display)] text-lg font-bold leading-none">
-                    A
-                  </span>
-                </div>
-                <span className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight text-[#1F1718]">
-                  Apsen
-                </span>
-              </div>
+              <MadrasahLogo />
 
               <div className="flex items-center gap-2.5">
                 <div
-                  className="w-5 h-5 rounded-full border-2 border-[#E2CFD1] border-t-[#7A1C24] animate-spin motion-safe-spin"
+                  className="w-5 h-5 rounded-full border-2 border-border-card border-t-primary animate-spin motion-safe-spin"
                   aria-hidden="true"
                 />
-                <p className="text-sm font-medium text-[#5C4D4F]">Memuat...</p>
+                <p className="text-base font-extrabold text-heading">Memuat...</p>
               </div>
             </div>
           </motion.main>
@@ -86,6 +75,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={VIEW_TRANSITION}
+            className="min-h-dvh w-full"
           >
             <Dashboard
               nama={getNamaSementara(user.email)}
@@ -99,6 +89,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={VIEW_TRANSITION}
+            className="min-h-dvh w-full"
           >
             <LoginPage />
           </motion.div>

@@ -1,16 +1,47 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Outfit", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Nunito", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Nunito", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Variabel tema warna Apsen (ubah di sini untuk mengganti tema seluruh aplikasi) */
+  --color-primary: #1E5BD8;
+  --color-primary-shadow: #153F9C;
+  --color-primary-hover: #194FC0;
+  --color-heading: #0B2A5B;
+  --color-text-muted: #2F4A7A;
+  --color-text-placeholder: #5B76A5;
+  --color-on-primary: #FFFFFF;
+
+  /* Emas & dekorasi */
+  --color-gold: #FFC83D;
+  --color-gold-blob: #FFD25E;
+  --color-blue-blob: #CFE4FF;
+
+  /* Hijau & mint untuk label kecil dan status sukses */
+  --color-success: #12935A;
+  --color-mint: #CDEFDD;
+  --color-on-mint: #0B6B42;
+
+  /* Permukaan & garis tepi */
+  --color-bg-page: #EEF6FF;
+  --color-bg-surface: #FFFFFF;
+  --color-border-card: #D3E4FF;
+  --color-border-input: #B9D3FA;
+
+  /* Status error */
+  --color-error: #B91C1C;
+  --color-error-bg: #FEF2F2;
+  --color-error-border: #FECACA;
 }
 
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #faf8f8;
-    color: #1f1718;
+    font-weight: 600;
+    background-color: var(--color-bg-page);
+    color: var(--color-heading);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
