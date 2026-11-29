@@ -14,10 +14,8 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase';
 import {
-  BottomMadrasahScene,
-  FloatingBookIcon,
-  FloatingChecklistIcon,
-  GoldBurst,
+  BottomEducationScene,
+  CornerCalendarDecoration,
   SkyBackdrop,
 } from './LoginDecorations';
 import MadrasahLogo from './MadrasahLogo';
@@ -184,14 +182,15 @@ export default function LoginPage() {
           : 'h-dvh sm:h-auto sm:min-h-dvh overflow-y-auto sm:overflow-y-visible'
       }`}
     >
-      <SkyBackdrop />
+      <SkyBackdrop hideOrnaments={isMobileKeyboardOpen} />
+      <CornerCalendarDecoration hidden={isMobileKeyboardOpen} />
 
-      {/* Konten utama responsif: muat 1 layar penuh di HP saat keyboard tertutup */}
+      {/* Konten utama di tengah agar form dan tombol tetap menjadi fokus */}
       <div
         className={`relative z-10 w-full max-w-[540px] mx-auto px-4 sm:px-6 flex-1 flex flex-col ${
           isMobileKeyboardOpen
             ? 'justify-start pt-2.5 pb-4'
-            : 'justify-evenly sm:justify-center pt-3 pb-1 sm:pt-6 sm:pb-3'
+            : 'justify-evenly sm:justify-center pt-3 pb-1 sm:pt-6 sm:pb-2'
         }`}
       >
         {/* Header identitas madrasah & sapaan */}
@@ -200,24 +199,15 @@ export default function LoginPage() {
             isMobileKeyboardOpen ? 'mb-2.5' : 'mb-2 sm:mb-4'
           }`}
         >
-          {/* Ilustrasi buku & kalender (hanya di layar lebih luas agar HP tetap lapang) */}
-          <FloatingBookIcon className="pointer-events-none hidden sm:block absolute -left-8 md:-left-14 top-20 w-20 h-20 drop-shadow-[0_8px_14px_rgba(30,91,216,0.16)]" />
-          <FloatingChecklistIcon className="pointer-events-none hidden sm:block absolute -right-8 md:-right-14 top-16 w-20 h-20 drop-shadow-[0_8px_14px_rgba(30,91,216,0.16)]" />
-
           {/* Di HP: logo & identitas sejajar horizontal agar hemat tinggi layar; di >= sm: tengah */}
           <div className="flex items-center justify-center gap-3 sm:flex-col sm:gap-0 sm:text-center">
-            <div className="relative inline-flex items-start justify-center shrink-0">
-              <MadrasahLogo
-                className={
-                  isMobileKeyboardOpen
-                    ? 'w-12 h-12 border-[3px]'
-                    : 'w-14 h-14 border-[3px] sm:w-[84px] sm:h-[84px] sm:border-4'
-                }
-              />
-              {!isMobileKeyboardOpen && (
-                <GoldBurst className="hidden sm:block w-6 h-6 sm:w-7 sm:h-7 -ml-1 -mt-1" />
-              )}
-            </div>
+            <MadrasahLogo
+              className={
+                isMobileKeyboardOpen
+                  ? 'w-12 h-12 border-[3px]'
+                  : 'w-14 h-14 border-[3px] sm:w-[84px] sm:h-[84px] sm:border-4'
+              }
+            />
 
             <div className="min-w-0 text-left sm:text-center sm:mt-2">
               <p className="text-[15px] sm:text-xl font-extrabold text-heading tracking-tight leading-snug">
@@ -252,7 +242,6 @@ export default function LoginPage() {
                       strokeLinecap="round"
                     />
                   </svg>
-                  <GoldBurst className="hidden sm:block absolute -right-7 -top-3 w-6 h-6" />
                 </span>
               </h1>
 
@@ -278,7 +267,7 @@ export default function LoginPage() {
             </div>
           )}
 
-          {/* Kartu putih bulat lembut */}
+          {/* Kartu login putih sudut membulat lembut */}
           <section
             aria-label="Form masuk Apsen"
             className="bg-bg-surface/95 backdrop-blur-xs rounded-[24px] sm:rounded-[28px] border-2 border-border-card px-4 py-4 sm:px-7 sm:py-7 shadow-[0_16px_36px_-16px_rgba(30,91,216,0.20)]"
@@ -415,9 +404,9 @@ export default function LoginPage() {
         </div>
       </div>
 
-      {/* Ilustrasi gedung madrasah & guru (disembunyikan sementara saat keyboard HP terbuka) */}
+      {/* Bagian bawah: guru, gedung madrasah, dan buku (hilang sementara saat keyboard HP terbuka) */}
       <footer className="relative z-0 mt-1 sm:mt-2 shrink-0">
-        <BottomMadrasahScene hidden={isMobileKeyboardOpen} />
+        <BottomEducationScene hidden={isMobileKeyboardOpen} />
       </footer>
     </main>
   );
