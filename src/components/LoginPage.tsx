@@ -1,14 +1,37 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Lock, Mail } from 'lucide-react';
-import { AKUN_DUMMY } from '../data/akunDummy';
+import { FirebaseError } from 'firebase/app';
+import { signInWithEmailAndPassword } from 'firebase/auth';
+import { AlertCircle, Eye, EyeOff, Lock, Mail } from 'lucide-react';
+import { auth } from '../firebase';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-interface LoginPageProps {
-  onLoginSuccess: (nama: string) => void;
+// Petakan kode error Firebase ke pesan aman tanpa membocorkan detail teknis
+function getLoginErrorMessage(error: unknown): string {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return 'Koneksi bermasalah. Periksa internet lalu coba lagi.';
+  }
+
+  if (error instanceof FirebaseError) {
+    switch (error.code) {
+      case 'auth/invalid-credential':
+      case 'auth/user-not-found':
+      case 'auth/wrong-password':
+      case 'auth/invalid-email':
+        return 'Email atau password belum cocok. Coba lagi ya.';
+      case 'auth/too-many-requests':
+        return 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.';
+      case 'auth/network-request-failed':
+        return 'Koneksi bermasalah. Periksa internet lalu coba lagi.';
+      default:
+        return 'Terjadi kendala. Coba lagi ya.';
+    }
+  }
+
+  return 'Terjadi kendala. Coba lagi ya.';
 }
 
-export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
+export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -16,17 +39,19 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [passwordError, setPasswordError] = useState('');
   const [authError, setAuthError] = useState('');
   const [isChecking, setIsChecking] = useState(false);
-  const timeoutRef = useRef<number | null>(null);
+  const emailInputRef = useRef<HTMLInputElement>(null);
 
+  // Fokus otomatis ke kolom email hanya pada layar laptop/desktop agar keyboard HP tidak muncul mendadak
   useEffect(() => {
-    return () => {
-      if (timeoutRef.current !== null) {
-        window.clearTimeout(timeoutRef.current);
-      }
-    };
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(min-width: 768px)').matches
+    ) {
+      emailInputRef.current?.focus();
+    }
   }, []);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isChecking) return;
 
@@ -40,7 +65,7 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
       nextEmailError = 'Format email belum benar, contoh: nama@sekolah.sch.id';
     }
 
-    if (!password) {
+    if (!password.trim()) {
       nextPasswordError = 'Password belum diisi';
     } else if (password.length < 6) {
       nextPasswordError = 'Password minimal 6 karakter';
@@ -55,57 +80,75 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
     }
 
     setIsChecking(true);
-    timeoutRef.current = window.setTimeout(() => {
-      const isMatch =
-        trimmedEmail.toLowerCase() === AKUN_DUMMY.email.toLowerCase() &&
-        password === AKUN_DUMMY.password;
-
-      if (isMatch) {
-        onLoginSuccess(AKUN_DUMMY.nama);
-      } else {
-        setAuthError('Email atau password belum cocok. Coba lagi ya.');
-        setIsChecking(false);
-      }
-    }, 1000);
+    try {
+      await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      // Navigasi ke Dashboard ditangani otomatis oleh onAuthStateChanged di App.tsx
+    } catch (error) {
+      setAuthError(getLoginErrorMessage(error));
+      setIsChecking(false);
+    }
   };
 
   return (
-    <main className="min-h-dvh w-full bg-[#F8F5F5] flex items-center justify-center px-4 py-8 sm:px-6">
-      <section
-        aria-labelledby="apsen-title"
-        className="w-full max-w-[400px] bg-white rounded-2xl border border-[#EAE0E1] shadow-[0_14px_40px_-16px_rgba(107,23,33,0.12)] overflow-hidden"
+    <main className="min-h-dvh w-full bg-[#FAF8F8] grid grid-cols-1 md:grid-cols-12 items-stretch">
+      {/* Panel kiri marun gelap (menjadi header ringkas di layar HP) */}
+      <aside
+        aria-label="Informasi Apsen"
+        className="md:col-span-5 lg:col-span-6 bg-[linear-gradient(155deg,#7A1C24_0%,#581017_60%,#430A10_100%)] text-white px-6 py-7 sm:px-8 sm:py-8 md:px-12 md:py-12 lg:px-16 flex flex-col justify-center"
       >
-        <div className="h-1.5 w-full bg-[#7A1C24]" aria-hidden="true" />
-
-        <div className="px-6 py-8 sm:px-8 sm:py-9">
-          <header className="text-center mb-7">
+        <div className="max-w-md mx-auto md:mx-0 w-full">
+          <div className="flex items-center gap-3 mb-5 md:mb-10">
             <div
-              className="mx-auto mb-3.5 w-11 h-11 rounded-xl bg-[#7A1C24] text-white flex items-center justify-center shadow-[0_6px_16px_-4px_rgba(122,28,36,0.35)]"
+              className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-white text-[#6E1720] flex items-center justify-center shadow-[0_6px_18px_-4px_rgba(0,0,0,0.28)] shrink-0"
               aria-hidden="true"
             >
-              <span className="font-[family-name:var(--font-display)] text-xl font-bold leading-none tracking-tight">
+              <span className="font-[family-name:var(--font-display)] text-lg md:text-xl font-bold leading-none">
                 A
               </span>
             </div>
-
-            <h1
-              id="apsen-title"
-              className="font-[family-name:var(--font-display)] text-[28px] sm:text-[30px] font-bold tracking-tight text-[#1F1718] leading-tight"
-            >
+            <span className="font-[family-name:var(--font-display)] text-xl md:text-2xl font-bold tracking-tight text-white">
               Apsen
-            </h1>
-            <p className="mt-1 text-sm font-medium text-[#6B5B5D]">
+            </span>
+          </div>
+
+          <h1 className="font-[family-name:var(--font-display)] text-2xl sm:text-[28px] md:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
+            Selamat datang kembali
+          </h1>
+          <p className="mt-2 md:mt-3 text-sm md:text-base text-[#F5E4E5] leading-relaxed">
+            Masuk untuk mulai mencatat kehadiran
+          </p>
+        </div>
+      </aside>
+
+      {/* Panel kanan form login di latar terang */}
+      <section
+        aria-labelledby="login-form-heading"
+        className="md:col-span-7 lg:col-span-6 flex items-start md:items-center justify-center px-4 py-7 sm:px-6 sm:py-10 md:px-10 lg:px-14"
+      >
+        <div className="w-full max-w-[420px] bg-white rounded-2xl border border-[#EAE0E1] shadow-[0_14px_40px_-18px_rgba(90,19,26,0.10)] px-5 py-7 sm:px-8 sm:py-9">
+          <header className="mb-6">
+            <h2
+              id="login-form-heading"
+              className="font-[family-name:var(--font-display)] text-xl sm:text-2xl font-bold tracking-tight text-[#1F1718]"
+            >
+              Masuk ke Akun
+            </h2>
+            <p className="mt-1 text-sm font-medium text-[#5C4D4F]">
               Absensi Guru
             </p>
           </header>
 
           {authError && (
-            <p
+            <div
               role="alert"
-              className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
+              className="mb-5 flex items-start gap-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-3 text-sm text-[#881313]"
             >
-              {authError}
-            </p>
+              <AlertCircle
+                className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <span>{authError}</span>
+            </div>
           )}
 
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
@@ -118,15 +161,20 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
               </label>
               <div className="relative">
                 <Mail
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-[#8A797B]"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-[#736365]"
                   aria-hidden="true"
                 />
                 <input
+                  ref={emailInputRef}
                   id="email"
                   name="email"
                   type="email"
+                  inputMode="email"
                   autoComplete="email"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={email}
+                  disabled={isChecking}
                   aria-invalid={Boolean(emailError)}
                   aria-describedby={emailError ? 'email-error' : undefined}
                   onChange={(e) => {
@@ -135,15 +183,15 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
                     if (authError) setAuthError('');
                   }}
                   placeholder="nama@sekolah.sch.id"
-                  className={`w-full h-11 pl-10 pr-3.5 rounded-xl border bg-white text-[15px] text-[#1F1718] placeholder:text-[#A39395] transition-colors duration-150 focus:outline-none focus:ring-3 ${
+                  className={`w-full h-12 pl-10 pr-4 rounded-xl border bg-white text-base text-[#1F1718] placeholder:text-[#78686A] transition-colors duration-150 focus:outline-none focus:ring-3 disabled:opacity-70 disabled:cursor-not-allowed ${
                     emailError
-                      ? 'border-red-600 focus:border-red-600 focus:ring-red-600/15'
-                      : 'border-[#DDD0D2] focus:border-[#7A1C24] focus:ring-[#7A1C24]/15'
+                      ? 'border-[#B91C1C] focus:border-[#B91C1C] focus:ring-[#B91C1C]/20'
+                      : 'border-[#D5C6C8] focus:border-[#7A1C24] focus:ring-[#7A1C24]/20'
                   }`}
                 />
               </div>
               {emailError && (
-                <p id="email-error" role="alert" className="mt-1.5 text-xs text-red-600">
+                <p id="email-error" role="alert" className="mt-1.5 text-xs font-medium text-[#B91C1C]">
                   {emailError}
                 </p>
               )}
@@ -158,7 +206,7 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
               </label>
               <div className="relative">
                 <Lock
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-[#8A797B]"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-[#736365]"
                   aria-hidden="true"
                 />
                 <input
@@ -167,6 +215,7 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   value={password}
+                  disabled={isChecking}
                   aria-invalid={Boolean(passwordError)}
                   aria-describedby={passwordError ? 'password-error' : undefined}
                   onChange={(e) => {
@@ -175,27 +224,28 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
                     if (authError) setAuthError('');
                   }}
                   placeholder="Masukkan password"
-                  className={`w-full h-11 pl-10 pr-11 rounded-xl border bg-white text-[15px] text-[#1F1718] placeholder:text-[#A39395] transition-colors duration-150 focus:outline-none focus:ring-3 ${
+                  className={`w-full h-12 pl-10 pr-12 rounded-xl border bg-white text-base text-[#1F1718] placeholder:text-[#78686A] transition-colors duration-150 focus:outline-none focus:ring-3 disabled:opacity-70 disabled:cursor-not-allowed ${
                     passwordError
-                      ? 'border-red-600 focus:border-red-600 focus:ring-red-600/15'
-                      : 'border-[#DDD0D2] focus:border-[#7A1C24] focus:ring-[#7A1C24]/15'
+                      ? 'border-[#B91C1C] focus:border-[#B91C1C] focus:ring-[#B91C1C]/20'
+                      : 'border-[#D5C6C8] focus:border-[#7A1C24] focus:ring-[#7A1C24]/20'
                   }`}
                 />
                 <button
                   type="button"
+                  disabled={isChecking}
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-[#7D6C6E] hover:text-[#7A1C24] hover:bg-[#FAF5F5] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A1C24]"
+                  className="absolute right-0 top-0 h-12 w-12 rounded-r-xl flex items-center justify-center text-[#5C4D4F] hover:text-[#7A1C24] hover:bg-[#FAF5F5] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[#5C4D4F] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#7A1C24]"
                 >
                   {showPassword ? (
-                    <EyeOff className="w-[18px] h-[18px]" aria-hidden="true" />
+                    <EyeOff className="w-5 h-5" aria-hidden="true" />
                   ) : (
-                    <Eye className="w-[18px] h-[18px]" aria-hidden="true" />
+                    <Eye className="w-5 h-5" aria-hidden="true" />
                   )}
                 </button>
               </div>
               {passwordError && (
-                <p id="password-error" role="alert" className="mt-1.5 text-xs text-red-600">
+                <p id="password-error" role="alert" className="mt-1.5 text-xs font-medium text-[#B91C1C]">
                   {passwordError}
                 </p>
               )}
@@ -205,7 +255,7 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
               <button
                 type="submit"
                 disabled={isChecking}
-                className="w-full h-11 rounded-xl bg-[#7A1C24] hover:bg-[#64151C] active:bg-[#521016] disabled:opacity-70 disabled:cursor-not-allowed text-white text-[15px] font-semibold tracking-wide transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#7A1C24]"
+                className="w-full h-12 rounded-xl bg-[#7A1C24] hover:bg-[#64151C] active:bg-[#521016] disabled:opacity-70 disabled:cursor-not-allowed text-white text-base font-semibold tracking-wide transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#7A1C24]"
               >
                 {isChecking ? 'Memeriksa...' : 'Masuk'}
               </button>

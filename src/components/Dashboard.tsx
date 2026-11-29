@@ -1,9 +1,27 @@
+import { useState } from 'react';
+
 interface DashboardProps {
   nama: string;
-  onLogout: () => void;
+  onLogout: () => Promise<void>;
 }
 
 export default function Dashboard({ nama, onLogout }: DashboardProps) {
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+
+  const handleLogoutClick = async () => {
+    if (isLoggingOut) return;
+    setLogoutError('');
+    setIsLoggingOut(true);
+
+    try {
+      await onLogout();
+    } catch {
+      setLogoutError('Terjadi kendala saat keluar. Coba lagi ya.');
+      setIsLoggingOut(false);
+    }
+  };
+
   return (
     <main className="min-h-dvh w-full bg-[#F8F5F5] flex items-center justify-center px-4 py-8 sm:px-6">
       <section
@@ -20,13 +38,23 @@ export default function Dashboard({ nama, onLogout }: DashboardProps) {
             Halo, {nama} 👋
           </h1>
 
+          {logoutError && (
+            <p
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
+            >
+              {logoutError}
+            </p>
+          )}
+
           <div className="mt-7">
             <button
               type="button"
-              onClick={onLogout}
-              className="w-full h-11 rounded-xl bg-[#7A1C24] hover:bg-[#64151C] active:bg-[#521016] text-white text-[15px] font-semibold tracking-wide transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#7A1C24]"
+              disabled={isLoggingOut}
+              onClick={handleLogoutClick}
+              className="w-full h-11 rounded-xl bg-[#7A1C24] hover:bg-[#64151C] active:bg-[#521016] disabled:opacity-70 disabled:cursor-not-allowed text-white text-[15px] font-semibold tracking-wide transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#7A1C24]"
             >
-              Keluar
+              {isLoggingOut ? 'Keluar...' : 'Keluar'}
             </button>
           </div>
         </div>

@@ -9,9 +9,15 @@
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f8f5f5;
+    background-color: #faf8f8;
     color: #1f1718;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-safe-spin {
+    animation: none !important;
   }
 }
