@@ -3,7 +3,9 @@ import {
   GoogleAuthProvider,
   browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   setPersistence,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   doc,
@@ -13,7 +15,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const customAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim();
+const resolvedFirebaseConfig = customAuthDomain
+  ? { ...firebaseConfig, authDomain: customAuthDomain }
+  : firebaseConfig;
+
+const app = initializeApp(resolvedFirebaseConfig);
 
 function createFirestoreInstance() {
   const databaseId = firebaseConfig.firestoreDatabaseId;
@@ -49,6 +56,98 @@ export function ensureAuthPersistence(): Promise<void> {
 }
 
 void ensureAuthPersistence();
+
+const REDIRECT_PENDING_STORAGE_KEY = 'apsen_google_redirect_pending';
+const REDIRECT_PENDING_TTL_MS = 15 * 60 * 1000;
+
+export function shouldUseRedirectAuth(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+
+  // Di dalam iframe (misalnya preview), redirect ke accounts.google.com diblokir X-Frame-Options
+  try {
+    if (window.self !== window.top) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const ua = navigator.userAgent || '';
+  const isMobileUA =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const isIpadDesktopUA =
+    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  const isStandalonePWA =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    Boolean((navigator as { standalone?: boolean }).standalone);
+
+  return isMobileUA || isIpadDesktopUA || isStandalonePWA;
+}
+
+export function markRedirectAuthPending(): void {
+  try {
+    window.sessionStorage.setItem(
+      REDIRECT_PENDING_STORAGE_KEY,
+      String(Date.now()),
+    );
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+}
+
+export function hasRedirectAuthPending(): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(REDIRECT_PENDING_STORAGE_KEY);
+    if (!raw) return false;
+    const timestamp = Number(raw);
+    return (
+      Number.isFinite(timestamp) &&
+      Date.now() - timestamp < REDIRECT_PENDING_TTL_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function consumeRedirectAuthPending(): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(REDIRECT_PENDING_STORAGE_KEY);
+    window.sessionStorage.removeItem(REDIRECT_PENDING_STORAGE_KEY);
+    if (!raw) return false;
+    const timestamp = Number(raw);
+    return (
+      Number.isFinite(timestamp) &&
+      Date.now() - timestamp < REDIRECT_PENDING_TTL_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface RedirectAuthOutcome {
+  result: UserCredential | null;
+  error: unknown;
+  wasPendingRedirect: boolean;
+}
+
+let redirectOutcomePromise: Promise<RedirectAuthOutcome> | null = null;
+
+// Jalankan getRedirectResult hanya sekali per pemuatan halaman agar aman terhadap React StrictMode
+export function getGoogleRedirectOutcomeOnce(): Promise<RedirectAuthOutcome> {
+  if (!redirectOutcomePromise) {
+    const wasPendingRedirect = consumeRedirectAuthPending();
+    redirectOutcomePromise = ensureAuthPersistence()
+      .then(() => getRedirectResult(auth))
+      .then((result) => ({ result, error: null, wasPendingRedirect }))
+      .catch((error) => {
+        console.error('Gagal memproses hasil redirect login Google:', error);
+        return { result: null, error, wasPendingRedirect };
+      });
+  }
+  return redirectOutcomePromise;
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({

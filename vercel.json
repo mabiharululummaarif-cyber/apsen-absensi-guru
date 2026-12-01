@@ -5,7 +5,11 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!assets/|manifest\\.webmanifest$|favicon.*\\.png$|icon-.*\\.png$|apple-touch-icon\\.png$|logo-madrasah\\.png$).*)",
+      "source": "/__/auth/:path*",
+      "destination": "https://smooth-perception-x4cnq.firebaseapp.com/__/auth/:path*"
+    },
+    {
+      "source": "/((?!assets/|__/|manifest\\.webmanifest$|favicon.*\\.png$|icon-.*\\.png$|apple-touch-icon\\.png$|logo-madrasah\\.png$).*)",
       "destination": "/index.html"
     }
   ],

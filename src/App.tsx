@@ -17,15 +17,21 @@ import {
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import Dashboard from './components/Dashboard';
 import ErrorBoundary from './components/ErrorBoundary';
-import LoginPage from './components/LoginPage';
+import LoginPage, {
+  getGoogleLoginError,
+  type LoginErrorInfo,
+} from './components/LoginPage';
 import MadrasahLogo from './components/MadrasahLogo';
 import TeacherOnboardingPage from './components/TeacherOnboardingPage';
 import {
   OperationType,
   auth,
+  consumeRedirectAuthPending,
   db,
   ensureAuthPersistence,
+  getGoogleRedirectOutcomeOnce,
   handleFirestoreError,
+  hasRedirectAuthPending,
 } from './firebase';
 import {
   createUserProfile,
@@ -167,18 +173,41 @@ export default function App() {
   const [retryCount, setRetryCount] = useState(0);
   const [adminSetupError, setAdminSetupError] = useState('');
   const [adminSetupRetryCount, setAdminSetupRetryCount] = useState(0);
+  const [redirectAuthError, setRedirectAuthError] =
+    useState<LoginErrorInfo | null>(null);
+  const [hasPendingRedirectOnBoot] = useState(() => hasRedirectAuthPending());
   const syncedAdminUidRef = useRef<string | null>(null);
   const adminSetupInFlightRef = useRef(false);
 
   useEffect(() => {
     let isMounted = true;
     let unsubscribe = () => {};
+    let hasResolvedInitialAuth = false;
 
-    // Pastikan persistensi lokal aktif sebelum memeriksa sesi login dengan onAuthStateChanged
-    void ensureAuthPersistence().finally(() => {
+    const initAuth = async () => {
+      // Pastikan persistensi lokal aktif dan hasil redirect mobile/PWA diproses sebelum onAuthStateChanged
+      await ensureAuthPersistence();
+      const redirectOutcome = await getGoogleRedirectOutcomeOnce();
+
       if (!isMounted) return;
 
       unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+        if (!hasResolvedInitialAuth) {
+          hasResolvedInitialAuth = true;
+
+          if (currentUser || redirectOutcome.result?.user) {
+            setRedirectAuthError(null);
+          } else if (redirectOutcome.error) {
+            setRedirectAuthError(getGoogleLoginError(redirectOutcome.error));
+          } else if (redirectOutcome.wasPendingRedirect) {
+            setRedirectAuthError({
+              message:
+                'Proses login belum selesai atau dibatalkan. Silakan tekan tombol untuk mencoba kembali.',
+              canRetry: true,
+            });
+          }
+        }
+
         setUser(currentUser);
         setIsAuthReady(true);
 
@@ -189,12 +218,15 @@ export default function App() {
           setAdminSetupError('');
           adminSetupInFlightRef.current = false;
         } else {
+          setRedirectAuthError(null);
           setIsProfileLoading(true);
           setProfileError('');
           setAdminSetupError('');
         }
       });
-    });
+    };
+
+    void initAuth();
 
     return () => {
       isMounted = false;
@@ -307,6 +339,8 @@ export default function App() {
     syncedAdminUidRef.current = null;
     adminSetupInFlightRef.current = false;
     setAdminSetupError('');
+    setRedirectAuthError(null);
+    consumeRedirectAuthPending();
     await signOut(auth);
   };
 
@@ -324,7 +358,13 @@ export default function App() {
         <AnimatePresence mode="wait">
           {!isAuthReady || (user && isProfileLoading) ? (
             <LoadingScreen
-              label={!isAuthReady ? 'Memuat...' : 'Memuat profil guru...'}
+              label={
+                !isAuthReady
+                  ? hasPendingRedirectOnBoot
+                    ? 'Menyelesaikan proses masuk...'
+                    : 'Memuat...'
+                  : 'Memuat profil guru...'
+              }
             />
           ) : !user ? (
             <motion.div
@@ -335,7 +375,10 @@ export default function App() {
               transition={VIEW_TRANSITION}
               className="min-h-dvh w-full"
             >
-              <LoginPage />
+              <LoginPage
+                initialError={redirectAuthError}
+                onClearError={() => setRedirectAuthError(null)}
+              />
             </motion.div>
           ) : profileError ? (
             <motion.main

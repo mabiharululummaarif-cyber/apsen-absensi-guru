@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FirebaseError } from 'firebase/app';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect } from 'firebase/auth';
 import {
   AlertCircle,
   CalendarCheck,
@@ -8,17 +8,24 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { auth, ensureAuthPersistence, googleProvider } from '../firebase';
+import {
+  auth,
+  consumeRedirectAuthPending,
+  ensureAuthPersistence,
+  googleProvider,
+  markRedirectAuthPending,
+  shouldUseRedirectAuth,
+} from '../firebase';
 import { BottomEducationScene, SkyBackdrop } from './LoginDecorations';
 import MadrasahLogo from './MadrasahLogo';
 
-interface LoginErrorInfo {
+export interface LoginErrorInfo {
   message: string;
   canRetry: boolean;
 }
 
 // Petakan semua kemungkinan kegagalan Google Sign-In ke pesan bahasa Indonesia tanpa kode teknis
-function getGoogleLoginError(error: unknown): LoginErrorInfo {
+export function getGoogleLoginError(error: unknown): LoginErrorInfo {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       message:
@@ -38,9 +45,16 @@ function getGoogleLoginError(error: unknown): LoginErrorInfo {
         };
       case 'auth/popup-closed-by-user':
       case 'auth/cancelled-popup-request':
+      case 'auth/redirect-cancelled-by-user':
       case 'auth/user-cancelled':
         return {
           message: 'Proses login dibatalkan.',
+          canRetry: true,
+        };
+      case 'auth/redirect-operation-pending':
+        return {
+          message:
+            'Proses login sebelumnya masih berjalan. Tunggu sebentar lalu coba kembali.',
           canRetry: true,
         };
       case 'auth/popup-blocked':
@@ -87,6 +101,12 @@ function getGoogleLoginError(error: unknown): LoginErrorInfo {
             'Penyimpanan browser tidak mendukung sesi login. Aktifkan cookie atau gunakan browser lain, lalu coba kembali.',
           canRetry: true,
         };
+      case 'auth/missing-initial-state':
+        return {
+          message:
+            'Sesi login tidak dapat dilanjutkan di browser ini. Coba ulangi masuk atau buka melalui Chrome.',
+          canRetry: true,
+        };
       default:
         return {
           message:
@@ -130,26 +150,66 @@ function GoogleLogoIcon() {
   );
 }
 
-export default function LoginPage() {
-  const [authError, setAuthError] = useState<LoginErrorInfo | null>(null);
+interface LoginPageProps {
+  initialError?: LoginErrorInfo | null;
+  onClearError?: () => void;
+}
+
+export default function LoginPage({
+  initialError = null,
+  onClearError,
+}: LoginPageProps) {
+  const [authError, setAuthError] = useState<LoginErrorInfo | null>(
+    initialError,
+  );
   const [isChecking, setIsChecking] = useState(false);
   const isSigningInRef = useRef(false);
+
+  useEffect(() => {
+    setAuthError(initialError);
+  }, [initialError]);
+
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        isSigningInRef.current = false;
+        setIsChecking(false);
+      }
+    };
+
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   const handleGoogleSignIn = async () => {
     if (isSigningInRef.current || isChecking) return;
 
     isSigningInRef.current = true;
     setAuthError(null);
+    onClearError?.();
     setIsChecking(true);
+
+    const useRedirect = shouldUseRedirectAuth();
 
     try {
       await ensureAuthPersistence();
+
+      if (useRedirect) {
+        markRedirectAuthPending();
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
       await signInWithPopup(auth, googleProvider);
       // Perubahan status auth ditangani otomatis oleh onAuthStateChanged di App.tsx
+      isSigningInRef.current = false;
+      setIsChecking(false);
     } catch (error) {
+      if (useRedirect) {
+        consumeRedirectAuthPending();
+      }
       console.error('Gagal login dengan Google:', error);
       setAuthError(getGoogleLoginError(error));
-    } finally {
       isSigningInRef.current = false;
       setIsChecking(false);
     }
@@ -159,34 +219,34 @@ export default function LoginPage() {
     <main className="relative w-full min-h-dvh bg-bg-page overflow-x-hidden flex flex-col justify-between">
       <SkyBackdrop />
 
-      {/* Bagian atas & tengah: identitas tetap di atas, judul dan kartu login tertata rapi */}
-      <div className="relative z-10 w-full max-w-[440px] mx-auto px-4 sm:px-0 flex-1 flex flex-col justify-start pt-4 pb-2 sm:pt-6 sm:pb-3">
-        {/* Bagian 1: Identitas yayasan dan madrasah rapat di atas */}
+      {/* Bagian atas & tengah: identitas madrasah, sapaan, dan kartu login tertata proporsional */}
+      <div className="relative z-10 w-full max-w-[440px] mx-auto px-5 sm:px-0 flex-1 flex flex-col justify-start pt-[clamp(18px,4dvh,36px)] [@media(max-height:640px)]:pt-3.5 pb-4 sm:pt-8 sm:pb-6">
+        {/* Bagian 1: Identitas yayasan dan madrasah */}
         <header className="flex flex-col items-center text-center">
           <MadrasahLogo />
 
-          <p className="mt-2 text-[14.5px] sm:text-[15.5px] font-semibold text-heading tracking-tight leading-snug">
+          <p className="mt-2 text-[14.5px] sm:text-[15.5px] font-bold text-heading tracking-tight leading-snug">
             MA Biharul Ulum Ma&apos;arif
           </p>
 
-          <span className="inline-flex items-center gap-1.5 mt-1 px-2.5 py-0.5 rounded-lg bg-mint text-on-mint text-[11px] font-extrabold tracking-wider">
+          <span className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-0.5 rounded-lg bg-mint text-on-mint text-[11px] font-extrabold tracking-wider">
             <CalendarCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>APSEN · ABSENSI GURU</span>
           </span>
         </header>
 
-        {/* Bagian 2 & 3: Pembuka formulir di bawah identitas madrasah */}
-        <div className="mt-[clamp(18px,4.5dvh,42px)] [@media(max-height:640px)]:mt-3 mb-4 [@media(max-height:640px)]:mb-3 sm:mb-5 text-center">
-          <h1 className="text-[clamp(18px,5.4vw,22px)] sm:text-[24px] font-bold tracking-tight text-heading leading-tight whitespace-nowrap">
+        {/* Bagian 2: Sapaan dan kalimat pengantar */}
+        <div className="mt-[clamp(18px,3.2dvh,28px)] [@media(max-height:640px)]:mt-3.5 text-center">
+          <h1 className="text-[clamp(18px,5.2vw,22px)] sm:text-[24px] font-bold tracking-tight text-heading leading-tight whitespace-nowrap">
             Selamat Datang, Bapak/Ibu Guru!
           </h1>
-          <p className="mt-1.5 text-[14px] sm:text-[15px] font-semibold text-text-muted leading-snug">
+          <p className="mt-1 text-[13.5px] sm:text-[15px] font-semibold text-text-muted leading-snug">
             Silakan masuk untuk mencatat kehadiran Anda.
           </p>
         </div>
 
-        {/* Area tengah-bawah: pesan error (jika ada) dan kartu login */}
-        <div className="mt-auto mb-[clamp(16px,5dvh,56px)] [@media(max-height:640px)]:mb-3 md:mt-0 md:mb-0">
+        {/* Bagian 3: Pesan error (jika ada) dan kartu login terangkat seimbang */}
+        <div className="mt-4 sm:mt-5 [@media(max-height:640px)]:mt-3">
           {/* Pesan error login tunggal di atas kartu */}
           {authError && (
             <div
@@ -220,7 +280,7 @@ export default function LoginPage() {
           {/* Kartu login putih bersih dengan efek 3D lembut */}
           <section
             aria-label="Masuk dengan Google Apsen"
-            className="bg-bg-surface rounded-[24px] sm:rounded-[28px] border border-border-card px-4 py-5 sm:px-7 sm:py-6 shadow-[0_4px_10px_-2px_rgba(11,42,91,0.08),0_14px_28px_-6px_rgba(30,91,216,0.18),0_24px_44px_-12px_rgba(11,42,91,0.12),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(185,211,250,0.45)]"
+            className="bg-bg-surface rounded-[24px] sm:rounded-[28px] border border-border-card px-4 py-4 sm:px-7 sm:py-6 shadow-[0_4px_10px_-2px_rgba(11,42,91,0.08),0_14px_28px_-6px_rgba(30,91,216,0.18),0_24px_44px_-12px_rgba(11,42,91,0.12),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(185,211,250,0.45)]"
           >
             <button
               type="button"
@@ -242,20 +302,26 @@ export default function LoginPage() {
               </span>
             </button>
 
-            <p className="mt-3.5 flex items-center justify-center gap-1.5 text-center text-xs sm:text-sm font-semibold text-text-muted">
+            <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-[12.5px] sm:text-[13.5px] font-semibold text-text-muted">
               <Info className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-              <span>Masuk otomatis memakai akun Google Anda.</span>
+              <span>Gunakan akun Google Anda.</span>
             </p>
 
-            {/* Petunjuk singkat untuk guru baru yang pertama kali mendaftar */}
-            <div className="mt-4 pt-3.5 border-t border-border-card/80 text-left">
+            {/* Petunjuk singkat untuk guru baru */}
+            <div className="mt-3.5 pt-3 border-t border-border-card/80 text-left">
               <p className="text-[13.5px] sm:text-sm font-bold text-heading leading-snug">
-                Pertama kali menggunakan APSEN?
+                Baru pertama kali menggunakan APSEN?
               </p>
               <p className="mt-1 text-[13px] sm:text-[13.5px] font-semibold text-text-muted leading-relaxed">
-                Masuk menggunakan akun Google pribadi Anda. Lengkapi nama dan
-                gelar pada tahap pendaftaran. Setelah itu, tunggu persetujuan
-                administrator sebelum dapat menggunakan fitur absensi.
+                Masuk dengan akun Google,{' '}
+                <strong className="font-bold text-heading">
+                  lengkapi nama dan gelar
+                </strong>
+                , lalu{' '}
+                <strong className="font-bold text-heading">
+                  tunggu persetujuan admin
+                </strong>
+                .
               </p>
             </div>
           </section>
@@ -263,7 +329,7 @@ export default function LoginPage() {
       </div>
 
       {/* Bagian bawah: gedung madrasah tetap di posisi bawah */}
-      <footer className="relative z-0 shrink-0 pb-1 sm:pb-2">
+      <footer className="relative z-0 shrink-0 pt-2 pb-1 sm:pb-2">
         <BottomEducationScene />
       </footer>
     </main>
