@@ -1,40 +1,106 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { FirebaseError } from 'firebase/app';
 import { signInWithPopup } from 'firebase/auth';
-import { AlertCircle, CalendarCheck, Info, Loader2 } from 'lucide-react';
+import {
+  AlertCircle,
+  CalendarCheck,
+  Info,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 import { auth, ensureAuthPersistence, googleProvider } from '../firebase';
 import { BottomEducationScene, SkyBackdrop } from './LoginDecorations';
 import MadrasahLogo from './MadrasahLogo';
 
-// Petakan kode error Google Sign-In ke pesan aman tanpa detail teknis
-function getGoogleLoginErrorMessage(error: unknown): string {
+interface LoginErrorInfo {
+  message: string;
+  canRetry: boolean;
+}
+
+// Petakan semua kemungkinan kegagalan Google Sign-In ke pesan bahasa Indonesia tanpa kode teknis
+function getGoogleLoginError(error: unknown): LoginErrorInfo {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return 'Koneksi bermasalah. Periksa internet lalu coba lagi.';
+    return {
+      message:
+        'Koneksi internet tidak stabil. Periksa jaringan Anda dan coba kembali.',
+      canRetry: true,
+    };
   }
 
   if (error instanceof FirebaseError) {
     switch (error.code) {
+      case 'auth/network-request-failed':
+      case 'auth/timeout':
+        return {
+          message:
+            'Koneksi internet tidak stabil. Periksa jaringan Anda dan coba kembali.',
+          canRetry: true,
+        };
       case 'auth/popup-closed-by-user':
       case 'auth/cancelled-popup-request':
-        return 'Proses masuk dibatalkan. Silakan tekan tombol untuk mencoba lagi.';
+      case 'auth/user-cancelled':
+        return {
+          message: 'Proses login dibatalkan.',
+          canRetry: true,
+        };
       case 'auth/popup-blocked':
-        return 'Jendela masuk Google terblokir browser. Izinkan pop-up lalu coba lagi.';
-      case 'auth/network-request-failed':
-        return 'Koneksi bermasalah. Periksa internet lalu coba lagi.';
-      case 'auth/too-many-requests':
-        return 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.';
-      case 'auth/operation-not-allowed':
-        return 'Masuk dengan Google belum diaktifkan di Firebase Console.';
+        return {
+          message:
+            'Jendela login Google terblokir oleh browser. Izinkan pop-up pada browser Anda, lalu coba kembali.',
+          canRetry: true,
+        };
       case 'auth/unauthorized-domain':
-        return 'Domain aplikasi belum diizinkan pada pengaturan Firebase Authentication.';
+      case 'auth/auth-domain-config-required':
+        return {
+          message:
+            'Domain aplikasi belum terdaftar pada pengaturan keamanan. Silakan hubungi administrator.',
+          canRetry: false,
+        };
       case 'auth/user-disabled':
-        return 'Akun ini sedang dinonaktifkan. Hubungi admin madrasah.';
+      case 'auth/account-exists-with-different-credential':
+      case 'auth/credential-already-in-use':
+      case 'auth/rejected-credential':
+      case 'auth/user-token-expired':
+      case 'auth/invalid-user-token':
+        return {
+          message:
+            'Akun Google tidak dapat digunakan untuk masuk. Silakan coba akun lain atau hubungi administrator.',
+          canRetry: true,
+        };
+      case 'auth/too-many-requests':
+        return {
+          message:
+            'Terlalu banyak percobaan masuk. Tunggu beberapa saat, lalu coba kembali.',
+          canRetry: true,
+        };
+      case 'auth/operation-not-allowed':
+      case 'auth/app-not-authorized':
+      case 'auth/invalid-api-key':
+        return {
+          message:
+            'Layanan masuk dengan Google belum aktif. Silakan hubungi administrator.',
+          canRetry: false,
+        };
+      case 'auth/web-storage-unsupported':
+        return {
+          message:
+            'Penyimpanan browser tidak mendukung sesi login. Aktifkan cookie atau gunakan browser lain, lalu coba kembali.',
+          canRetry: true,
+        };
       default:
-        return 'Terjadi kendala saat masuk dengan Google. Coba lagi ya.';
+        return {
+          message:
+            'Terjadi kendala saat masuk. Silakan coba kembali beberapa saat lagi.',
+          canRetry: true,
+        };
     }
   }
 
-  return 'Terjadi kendala saat masuk dengan Google. Coba lagi ya.';
+  return {
+    message:
+      'Terjadi kendala saat masuk. Silakan coba kembali beberapa saat lagi.',
+    canRetry: true,
+  };
 }
 
 function GoogleLogoIcon() {
@@ -65,13 +131,15 @@ function GoogleLogoIcon() {
 }
 
 export default function LoginPage() {
-  const [authError, setAuthError] = useState('');
+  const [authError, setAuthError] = useState<LoginErrorInfo | null>(null);
   const [isChecking, setIsChecking] = useState(false);
+  const isSigningInRef = useRef(false);
 
   const handleGoogleSignIn = async () => {
-    if (isChecking) return;
+    if (isSigningInRef.current || isChecking) return;
 
-    setAuthError('');
+    isSigningInRef.current = true;
+    setAuthError(null);
     setIsChecking(true);
 
     try {
@@ -79,19 +147,16 @@ export default function LoginPage() {
       await signInWithPopup(auth, googleProvider);
       // Perubahan status auth ditangani otomatis oleh onAuthStateChanged di App.tsx
     } catch (error) {
-      setAuthError(getGoogleLoginErrorMessage(error));
+      console.error('Gagal login dengan Google:', error);
+      setAuthError(getGoogleLoginError(error));
+    } finally {
+      isSigningInRef.current = false;
       setIsChecking(false);
     }
   };
 
   return (
-    <main
-      className={`relative w-full bg-bg-page overflow-x-hidden flex flex-col justify-between ${
-        authError
-          ? 'min-h-dvh overflow-y-auto'
-          : 'h-dvh overflow-hidden sm:h-auto sm:min-h-dvh sm:overflow-visible'
-      }`}
-    >
+    <main className="relative w-full min-h-dvh bg-bg-page overflow-x-hidden flex flex-col justify-between">
       <SkyBackdrop />
 
       {/* Bagian atas & tengah: identitas tetap di atas, judul dan kartu login tertata rapi */}
@@ -111,7 +176,7 @@ export default function LoginPage() {
         </header>
 
         {/* Bagian 2 & 3: Pembuka formulir di bawah identitas madrasah */}
-        <div className="mt-[clamp(24px,5.5dvh,48px)] [@media(max-height:640px)]:mt-4 mb-4 [@media(max-height:640px)]:mb-3 sm:mb-5 text-center">
+        <div className="mt-[clamp(18px,4.5dvh,42px)] [@media(max-height:640px)]:mt-3 mb-4 [@media(max-height:640px)]:mb-3 sm:mb-5 text-center">
           <h1 className="text-[clamp(18px,5.4vw,22px)] sm:text-[24px] font-bold tracking-tight text-heading leading-tight whitespace-nowrap">
             Selamat Datang, Bapak/Ibu Guru!
           </h1>
@@ -120,19 +185,35 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* Area bawah-tengah di HP (mudah dijangkau ibu jari & dekat ilustrasi sekolah), seimbang di laptop */}
-        <div className="mt-auto mb-[clamp(24px,9dvh,80px)] [@media(max-height:640px)]:mb-4 md:mt-0 md:mb-0">
-          {/* Pesan error login di atas kartu */}
+        {/* Area tengah-bawah: pesan error (jika ada) dan kartu login */}
+        <div className="mt-auto mb-[clamp(16px,5dvh,56px)] [@media(max-height:640px)]:mb-3 md:mt-0 md:mb-0">
+          {/* Pesan error login tunggal di atas kartu */}
           {authError && (
             <div
               role="alert"
-              className="mb-3 flex items-start gap-2.5 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error"
+              aria-live="assertive"
+              className="mb-3 rounded-2xl border border-error-border bg-error-bg px-3.5 py-3 text-[13.5px] sm:text-sm font-semibold text-error shadow-xs"
             >
-              <AlertCircle
-                className="w-4 h-4 text-error shrink-0 mt-0.5"
-                aria-hidden="true"
-              />
-              <span>{authError}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle
+                  className="w-4 h-4 text-error shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="leading-snug">{authError.message}</p>
+                  {authError.canRetry && (
+                    <button
+                      type="button"
+                      disabled={isChecking}
+                      onClick={handleGoogleSignIn}
+                      className="mt-2.5 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-full bg-bg-surface hover:bg-error-bg border border-error-border text-error text-xs sm:text-[13px] font-extrabold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-error"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Coba Lagi</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -165,6 +246,18 @@ export default function LoginPage() {
               <Info className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
               <span>Masuk otomatis memakai akun Google Anda.</span>
             </p>
+
+            {/* Petunjuk singkat untuk guru baru yang pertama kali mendaftar */}
+            <div className="mt-4 pt-3.5 border-t border-border-card/80 text-left">
+              <p className="text-[13.5px] sm:text-sm font-bold text-heading leading-snug">
+                Pertama kali menggunakan APSEN?
+              </p>
+              <p className="mt-1 text-[13px] sm:text-[13.5px] font-semibold text-text-muted leading-relaxed">
+                Masuk menggunakan akun Google pribadi Anda. Lengkapi nama dan
+                gelar pada tahap pendaftaran. Setelah itu, tunggu persetujuan
+                administrator sebelum dapat menggunakan fitur absensi.
+              </p>
+            </div>
           </section>
         </div>
       </div>
