@@ -1,0 +1,170 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pengaman global: tolak seluruh akses secara bawaan
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Satu-satunya admin utama APSEN, diverifikasi dari token Google terverifikasi
+    function isPrimaryAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'mabiharululummaarif321@gmail.com';
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin();
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'namaLengkap',
+          'email',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'namaLengkap',
+          'email',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.namaLengkap is string
+        && data.namaLengkap.size() >= 3
+        && data.namaLengkap.size() <= 120
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 254
+        && data.role is string
+        && data.role in ['guru', 'admin']
+        && data.status is string
+        && data.status in ['menunggu', 'aktif', 'nonaktif']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      // Isolasi PII: hanya pemilik akun atau admin utama terverifikasi yang dapat membaca dokumen ini
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // Pembacaan daftar pengguna hanya untuk admin utama terverifikasi (tanpa get/exists di allow list)
+      allow list: if isAdmin();
+
+      // Pembuatan profil:
+      // - Admin utama wajib ber-role 'admin' dan langsung berstatus 'aktif'
+      // - Pendaftar guru baru wajib ber-role 'guru' dan berstatus 'menunggu'
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isPrimaryAdmin()
+            && incoming().role == 'admin'
+            && incoming().status == 'aktif'
+          )
+          || (
+            !isPrimaryAdmin()
+            && incoming().role == 'guru'
+            && incoming().status == 'menunggu'
+          )
+        );
+
+      // Pembaruan profil:
+      // 1) Admin utama memperbarui profilnya sendiri (termasuk sinkronisasi role ke 'admin' jika sebelumnya 'guru')
+      // 2) Admin utama memperbarui profil guru lain tanpa pernah mengangkat menjadi 'admin'
+      // 3) Guru memperbarui nama lengkap miliknya sendiri tanpa menyentuh role atau status
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isPrimaryAdmin()
+            && isOwner(userId)
+            && incoming().role == 'admin'
+            && incoming().status == 'aktif'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap',
+              'role',
+              'status',
+              'updatedAt'
+            ])
+          )
+          || (
+            isPrimaryAdmin()
+            && !isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().role == 'guru'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap',
+              'status',
+              'updatedAt'
+            ])
+          )
+          || (
+            !isPrimaryAdmin()
+            && isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Koleksi /admins dikunci penuh karena penetapan admin utama memakai token Google terverifikasi
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+  }
+}

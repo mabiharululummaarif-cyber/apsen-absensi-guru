@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil akun guru atau admin utama yang terhubung dengan UID Firebase Authentication.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID unik pengguna dari Firebase Authentication.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaLengkap": {
+          "type": "string",
+          "description": "Nama lengkap guru/admin beserta gelar akademik (contoh: Ahmad, S.Pd.I.).",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Alamat email Google terverifikasi milik pengguna.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "description": "Peran akses pengguna pada sistem ('admin' hanya untuk email admin utama terverifikasi).",
+          "enum": ["guru", "admin"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Status persetujuan dan keaktifan akun pengguna ('menunggu' untuk pendaftar guru baru, 'aktif' untuk admin utama atau guru yang disetujui).",
+          "enum": ["menunggu", "aktif", "nonaktif"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat profil pertama kali didaftarkan."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat profil terakhir diperbarui."
+        }
+      },
+      "required": [
+        "uid",
+        "namaLengkap",
+        "email",
+        "role",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Koleksi historis yang dikunci penuh; penetapan admin utama memakai email Google terverifikasi di Security Rules.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID Firebase milik admin terotorisasi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan admin."
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Menyimpan satu dokumen profil per UID pengguna Google terverifikasi."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminAccount"
+      },
+      "description": "Koleksi terkunci penuh (akses baca dan tulis ditolak seluruhnya oleh aturan keamanan)."
+    }
+  }
+}
