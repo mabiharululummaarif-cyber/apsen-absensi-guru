@@ -28,11 +28,12 @@ export const STATUS_REASON_MAX_LENGTH = 500;
 
 export interface UserProfile {
   uid: string;
+  docId?: string;
   namaLengkap: string;
   email: string;
   role: UserRole;
   status: CanonicalAccountStatus;
-  rawStatus?: RawAccountStatus;
+  rawStatus?: string;
   statusReason?: string;
   reviewedByUid?: string;
   reviewedByEmail?: string;
@@ -47,7 +48,7 @@ export interface StatusHistoryEntry {
   targetUid: string;
   targetName: string;
   targetEmail: string;
-  previousStatus: RawAccountStatus | 'none';
+  previousStatus: string;
   newStatus: CanonicalAccountStatus;
   actionType: StatusActionType;
   reason: string;
@@ -56,43 +57,113 @@ export interface StatusHistoryEntry {
   changedAt?: unknown;
 }
 
-export function normalizeAccountStatus(value: unknown): CanonicalAccountStatus {
-  if (value === 'active' || value === 'aktif') return 'active';
-  if (value === 'rejected') return 'rejected';
-  if (value === 'blocked' || value === 'nonaktif') return 'blocked';
+export function normalizeAccountStatus(
+  value: unknown,
+  fallbackData?: Record<string, unknown>,
+): CanonicalAccountStatus {
+  const normalized =
+    typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+  if (
+    normalized === 'active' ||
+    normalized === 'aktif' ||
+    normalized === 'approved' ||
+    normalized === 'disetujui'
+  ) {
+    return 'active';
+  }
+  if (normalized === 'rejected' || normalized === 'ditolak') {
+    return 'rejected';
+  }
+  if (
+    normalized === 'blocked' ||
+    normalized === 'nonaktif' ||
+    normalized === 'disabled' ||
+    normalized === 'diblokir'
+  ) {
+    return 'blocked';
+  }
+  if (normalized === 'pending' || normalized === 'menunggu') {
+    return 'pending';
+  }
+
+  // Dukungan flag boolean lama jika field status belum ada pada dokumen lama
+  if (!normalized && fallbackData) {
+    if (
+      fallbackData.blocked === true ||
+      fallbackData.disabled === true ||
+      fallbackData.isActive === false ||
+      fallbackData.aktif === false
+    ) {
+      return 'blocked';
+    }
+    if (fallbackData.isActive === true || fallbackData.aktif === true) {
+      return 'active';
+    }
+  }
+
   return 'pending';
 }
 
-export function parseRawAccountStatus(value: unknown): RawAccountStatus {
-  if (
-    value === 'pending' ||
-    value === 'active' ||
-    value === 'rejected' ||
-    value === 'blocked' ||
-    value === 'menunggu' ||
-    value === 'aktif' ||
-    value === 'nonaktif'
-  ) {
-    return value;
+export function parseRawAccountStatus(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
   }
   return 'pending';
 }
 
+export function extractNamaLengkap(data: Record<string, unknown>): string {
+  const candidates = [
+    data.namaLengkap,
+    data.nama,
+    data.name,
+    data.fullName,
+    data.displayName,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return '';
+}
+
+export function extractEmail(
+  data: Record<string, unknown>,
+  fallbackEmail = '',
+): string {
+  const candidates = [data.email, data.userEmail, fallbackEmail];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return '';
+}
+
+export function extractUserRole(data: Record<string, unknown>): UserRole {
+  if (
+    typeof data.role === 'string' &&
+    data.role.trim().toLowerCase() === 'admin'
+  ) {
+    return 'admin';
+  }
+  return 'guru';
+}
+
 export function mapUserSnapshotData(
-  fallbackUid: string,
+  docId: string,
   data: Record<string, unknown>,
   fallbackEmail = '',
 ): UserProfile {
   const rawStatus = parseRawAccountStatus(data.status);
   return {
-    uid: typeof data.uid === 'string' && data.uid ? data.uid : fallbackUid,
-    namaLengkap: typeof data.namaLengkap === 'string' ? data.namaLengkap : '',
-    email:
-      typeof data.email === 'string' && data.email
-        ? data.email
-        : fallbackEmail,
-    role: data.role === 'admin' ? 'admin' : 'guru',
-    status: normalizeAccountStatus(rawStatus),
+    uid: typeof data.uid === 'string' && data.uid.trim() ? data.uid.trim() : docId,
+    docId,
+    namaLengkap: extractNamaLengkap(data),
+    email: extractEmail(data, fallbackEmail),
+    role: extractUserRole(data),
+    status: normalizeAccountStatus(data.status, data),
     rawStatus,
     statusReason:
       typeof data.statusReason === 'string' ? data.statusReason : '',

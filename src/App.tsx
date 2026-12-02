@@ -30,6 +30,7 @@ import {
 } from './firebase';
 import {
   createUserProfile,
+  findLegacyUserProfile,
   isPrimaryAdminEmail,
   mapUserSnapshotData,
   resolvePrimaryAdminDisplayName,
@@ -143,27 +144,89 @@ export default function App() {
   useEffect(() => {
     if (!isAuthReady || !user) return;
 
+    let isCancelled = false;
+    let unsubscribeLegacy: (() => void) | null = null;
     setIsProfileLoading(true);
     setProfileError('');
 
     const userPath = `users/${user.uid}`;
-    const unsubscribe = onSnapshot(
+    const unsubscribePrimary = onSnapshot(
       doc(db, 'users', user.uid),
-      (snapshot) => {
+      async (snapshot) => {
+        if (isCancelled) return;
+
         if (snapshot.exists()) {
+          if (unsubscribeLegacy) {
+            unsubscribeLegacy();
+            unsubscribeLegacy = null;
+          }
           setProfile(
             mapUserSnapshotData(
-              user.uid,
+              snapshot.id,
               snapshot.data() as Record<string, unknown>,
               user.email ?? '',
             ),
           );
-        } else {
-          setProfile(null);
+          setIsProfileLoading(false);
+          return;
         }
-        setIsProfileLoading(false);
+
+        // Jika dokumen langsung di users/{uid} belum ditemukan, periksa dokumen lama (read-only) berdasar uid/email
+        try {
+          const legacyProfile = await findLegacyUserProfile(
+            user.uid,
+            user.email,
+            user.emailVerified,
+          );
+          if (isCancelled) return;
+
+          if (legacyProfile && legacyProfile.docId) {
+            setProfile(legacyProfile);
+            setIsProfileLoading(false);
+
+            if (!unsubscribeLegacy) {
+              const legacyDocId = legacyProfile.docId;
+              unsubscribeLegacy = onSnapshot(
+                doc(db, 'users', legacyDocId),
+                (legacySnap) => {
+                  if (isCancelled) return;
+                  if (legacySnap.exists()) {
+                    setProfile(
+                      mapUserSnapshotData(
+                        legacySnap.id,
+                        legacySnap.data() as Record<string, unknown>,
+                        user.email ?? '',
+                      ),
+                    );
+                  } else {
+                    setProfile(null);
+                  }
+                },
+              );
+            }
+          } else {
+            setProfile(null);
+            setIsProfileLoading(false);
+          }
+        } catch (error) {
+          if (isCancelled) return;
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code)
+              : '';
+          if (code === 'permission-denied') {
+            setProfile(null);
+            setIsProfileLoading(false);
+          } else {
+            setIsProfileLoading(false);
+            setProfileError(
+              'Gagal memuat profil akun dari server. Periksa koneksi internet lalu coba lagi.',
+            );
+          }
+        }
       },
       (error) => {
+        if (isCancelled) return;
         setIsProfileLoading(false);
         setProfileError(
           'Gagal memuat profil akun dari server. Periksa koneksi internet lalu coba lagi.',
@@ -176,7 +239,13 @@ export default function App() {
       },
     );
 
-    return () => unsubscribe();
+    return () => {
+      isCancelled = true;
+      unsubscribePrimary();
+      if (unsubscribeLegacy) {
+        unsubscribeLegacy();
+      }
+    };
   }, [isAuthReady, user, retryCount]);
 
   useEffect(() => {
@@ -253,7 +322,19 @@ export default function App() {
     await signOut(auth);
   };
 
-  const hasSavedProfile = Boolean(profile && profile.namaLengkap.trim());
+  // Dokumen profil yang sudah ada di Firestore tidak boleh dianggap belum terdaftar meskipun namaLengkap belum terisi
+  const hasExistingProfile = profile !== null;
+  const resolvedTeacherProfile: UserProfile | null = profile
+    ? {
+        ...profile,
+        namaLengkap:
+          profile.namaLengkap.trim() ||
+          user?.displayName?.trim() ||
+          profile.email ||
+          'Guru Terdaftar',
+      }
+    : null;
+
   const isPrimaryAdminAccount = Boolean(
     user && isPrimaryAdminEmail(user.email, user.emailVerified),
   );
@@ -392,7 +473,7 @@ export default function App() {
                 onLogout={handleLogout}
               />
             </motion.div>
-          ) : !hasSavedProfile ? (
+          ) : !hasExistingProfile ? (
             <motion.div
               key="onboarding"
               initial={{ opacity: 0, y: 8 }}
@@ -409,7 +490,7 @@ export default function App() {
                 onLogout={handleLogout}
               />
             </motion.div>
-          ) : profile!.status !== 'active' ? (
+          ) : resolvedTeacherProfile!.status !== 'active' ? (
             <motion.div
               key="teacher-status"
               initial={{ opacity: 0, y: 8 }}
@@ -419,7 +500,8 @@ export default function App() {
               className="min-h-dvh w-full"
             >
               <TeacherStatusPage
-                profile={profile!}
+                profile={resolvedTeacherProfile!}
+                actorUid={user.uid}
                 onRefreshStatus={() => setRetryCount((prev) => prev + 1)}
                 onLogout={handleLogout}
               />
@@ -433,7 +515,10 @@ export default function App() {
               transition={VIEW_TRANSITION}
               className="min-h-dvh w-full"
             >
-              <Dashboard profile={profile!} onLogout={handleLogout} />
+              <Dashboard
+                profile={resolvedTeacherProfile!}
+                onLogout={handleLogout}
+              />
             </motion.div>
           )}
         </AnimatePresence>

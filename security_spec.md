@@ -17,7 +17,7 @@
    - Penolakan (`status == 'rejected'`) wajib menyertakan `statusReason` dan `history.reason` minimal 3 karakter.
    - Setiap perubahan status oleh admin wajib mencatat `reviewedByUid`, `reviewedByEmail`, `statusUpdatedAt`, `updatedAt`, dan dokumen audit `/statusHistory/{lastHistoryId}` secara atomik.
 6. **Isolasi PII & Riwayat Audit**:
-   - Guru hanya dapat membaca (`get`) dokumen `/users/{uid}` miliknya sendiri; `list` seluruh `/users` dan seluruh akses baca (`get`, `list`) ke `/statusHistory` hanya diizinkan bagi admin utama terverifikasi.
+   - Guru terverifikasi hanya dapat membaca (`get`) dan mencari (`list`) dokumen `/users` miliknya sendiri (berdasarkan document ID `uid`, field `uid == request.auth.uid`, atau `email == request.auth.token.email` untuk kompatibilitas dokumen lama); `list` seluruh `/users` tanpa filter pemilik dan seluruh akses baca (`get`, `list`) ke `/statusHistory` hanya diizinkan bagi admin utama terverifikasi.
    - Koleksi `/statusHistory/{historyId}` bersifat *append-only* (`allow update, delete: if false`), dan setiap `create` di `/statusHistory` wajib terhubung atomik (`getAfter`) dengan pembaruan `lastHistoryId` pada `/users/{targetUid}`.
 7. **Koleksi `/admins/{adminId}`**: Tetap dikunci penuh (`allow read, write: if false`).
 

@@ -274,7 +274,9 @@ export default function AdminAccountManagementPage({
   const selectedUserHistory = useMemo(() => {
     if (!historyModalUser) return [];
     return historyEntries.filter(
-      (entry) => entry.targetUid === historyModalUser.uid,
+      (entry) =>
+        entry.targetUid === historyModalUser.uid ||
+        (historyModalUser.docId && entry.targetUid === historyModalUser.docId),
     );
   }, [historyEntries, historyModalUser]);
 
@@ -319,14 +321,16 @@ export default function AdminAccountManagementPage({
         adminEmail: adminProfile.email,
       });
 
+      const displayName =
+        user.namaLengkap || user.email || 'Guru Terdaftar';
       const feedbackText =
         action === 'approve'
-          ? `Akun ${user.namaLengkap} berhasil disetujui dan kini aktif.`
+          ? `Akun ${displayName} berhasil disetujui dan kini aktif.`
           : action === 'reject'
-            ? `Pendaftaran ${user.namaLengkap} ditolak dengan alasan tercatat.`
+            ? `Pendaftaran ${displayName} ditolak dengan alasan tercatat.`
             : action === 'block'
-              ? `Akun ${user.namaLengkap} telah diblokir.`
-              : `Akun ${user.namaLengkap} berhasil diaktifkan kembali.`;
+              ? `Akun ${displayName} telah diblokir.`
+              : `Akun ${displayName} berhasil diaktifkan kembali.`;
 
       setToast({ type: 'success', text: feedbackText });
       setActionDialog(null);
@@ -667,12 +671,14 @@ export default function AdminAccountManagementPage({
                       <tbody className="divide-y divide-border-card/80 text-sm">
                         {filteredTeachers.map((teacher) => (
                           <tr
-                            key={teacher.uid}
+                            key={teacher.docId ?? teacher.uid}
                             className="hover:bg-bg-page/55 transition-colors"
                           >
                             <td className="py-3.5 pr-4 align-top">
                               <p className="font-extrabold text-heading">
-                                {teacher.namaLengkap}
+                                {teacher.namaLengkap ||
+                                  teacher.email ||
+                                  'Guru Terdaftar'}
                               </p>
                               <p className="text-xs font-semibold text-text-muted break-all">
                                 {teacher.email}
@@ -783,13 +789,15 @@ export default function AdminAccountManagementPage({
                   <div className="md:hidden space-y-3">
                     {filteredTeachers.map((teacher) => (
                       <article
-                        key={teacher.uid}
+                        key={teacher.docId ?? teacher.uid}
                         className="rounded-2xl border border-border-card bg-bg-page/45 p-4 space-y-3"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <h2 className="text-[15px] font-extrabold text-heading">
-                              {teacher.namaLengkap}
+                              {teacher.namaLengkap ||
+                                teacher.email ||
+                                'Guru Terdaftar'}
                             </h2>
                             <p className="text-xs font-semibold text-text-muted break-all">
                               {teacher.email}
@@ -996,7 +1004,10 @@ export default function AdminAccountManagementPage({
                         : 'Aktifkan Kembali Akun Guru'}
                 </h2>
                 <p className="mt-1 text-xs font-semibold text-text-muted">
-                  {actionDialog.user.namaLengkap} · {actionDialog.user.email}
+                  {actionDialog.user.namaLengkap ||
+                    actionDialog.user.email ||
+                    'Guru Terdaftar'}{' '}
+                  · {actionDialog.user.email}
                 </p>
               </div>
               <button
@@ -1124,7 +1135,10 @@ export default function AdminAccountManagementPage({
                   Riwayat Status Akun
                 </h2>
                 <p className="text-xs font-semibold text-text-muted truncate">
-                  {historyModalUser.namaLengkap} · {historyModalUser.email}
+                  {historyModalUser.namaLengkap ||
+                    historyModalUser.email ||
+                    'Guru Terdaftar'}{' '}
+                  · {historyModalUser.email}
                 </p>
               </div>
               <button

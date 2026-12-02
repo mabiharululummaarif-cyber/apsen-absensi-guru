@@ -43,7 +43,7 @@ service cloud.firestore {
 
     function isKnownStatus(status) {
       return status is string
-        && status in [
+        && status.lower() in [
           'pending',
           'active',
           'rejected',
@@ -60,19 +60,19 @@ service cloud.firestore {
     }
 
     function expectedAdminAction(prevStatus, nextStatus) {
-      return (prevStatus in ['pending', 'menunggu'] && nextStatus == 'active') ? 'approve'
-        : (prevStatus in ['pending', 'menunggu'] && nextStatus == 'rejected') ? 'reject'
-        : (prevStatus in ['pending', 'menunggu', 'active', 'aktif', 'rejected'] && nextStatus == 'blocked') ? 'block'
-        : (prevStatus == 'rejected' && nextStatus == 'active') ? 'approve'
-        : (prevStatus in ['blocked', 'nonaktif'] && nextStatus == 'active') ? 'reactivate'
+      return (prevStatus.lower() in ['pending', 'menunggu'] && nextStatus == 'active') ? 'approve'
+        : (prevStatus.lower() in ['pending', 'menunggu'] && nextStatus == 'rejected') ? 'reject'
+        : (prevStatus.lower() in ['pending', 'menunggu', 'active', 'aktif', 'rejected'] && nextStatus == 'blocked') ? 'block'
+        : (prevStatus.lower() == 'rejected' && nextStatus == 'active') ? 'approve'
+        : (prevStatus.lower() in ['blocked', 'nonaktif'] && nextStatus == 'active') ? 'reactivate'
         : 'invalid';
     }
 
     function isValidAdminTransition(prevStatus, nextStatus) {
-      return expectedAdminAction(prevStatus, nextStatus) != 'invalid';
+      return prevStatus is string && expectedAdminAction(prevStatus, nextStatus) != 'invalid';
     }
 
-    function isValidUserProfile(data, userId) {
+    function isValidUserProfile(data) {
       return data.keys().hasAll([
           'uid',
           'namaLengkap',
@@ -97,7 +97,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.uid)
-        && data.uid == userId
         && data.namaLengkap is string
         && data.namaLengkap.size() >= 3
         && data.namaLengkap.size() <= 120
@@ -163,9 +162,9 @@ service cloud.firestore {
         && data.changedAt is timestamp;
     }
 
-    function hasMatchingAuditLog(historyId, userId, prevStatus, nextStatus, expectedAction) {
+    function hasMatchingAuditLog(historyId, targetDocId, prevStatus, nextStatus, expectedAction) {
       return existsAfter(/databases/$(database)/documents/statusHistory/$(historyId))
-        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.targetUid == userId
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.targetUid == targetDocId
         && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.previousStatus == prevStatus
         && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.newStatus == nextStatus
         && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.actionType == expectedAction
@@ -174,11 +173,36 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      // Isolasi PII: hanya pemilik akun atau admin utama terverifikasi yang dapat membaca dokumen ini
-      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryAdmin());
+      // Isolasi PII: pemilik dokumen (berdasarkan ID/uid/email Google terverifikasi) atau admin utama
+      allow get: if isValidId(userId) && (
+        isOwner(userId)
+        || isPrimaryAdmin()
+        || (
+          isVerifiedUser()
+          && (
+            resource.data.uid == request.auth.uid
+            || (
+              request.auth.token.email is string
+              && resource.data.email is string
+              && resource.data.email == request.auth.token.email
+            )
+          )
+        )
+      );
 
-      // Daftar pendaftar dan akun guru hanya dapat dilihat admin utama terverifikasi
-      allow list: if isPrimaryAdmin();
+      // Admin utama dapat melihat seluruh daftar; guru hanya dapat query dokumen miliknya sendiri (uid/email) untuk kompatibilitas dokumen lama
+      allow list: if isPrimaryAdmin()
+        || (
+          isVerifiedUser()
+          && (
+            resource.data.uid == request.auth.uid
+            || (
+              request.auth.token.email is string
+              && resource.data.email is string
+              && resource.data.email == request.auth.token.email
+            )
+          )
+        );
 
       // Pembuatan profil:
       // - Admin utama langsung aktif dengan role 'admin'
@@ -186,7 +210,8 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId)
-        && isValidUserProfile(incoming(), userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
         && incoming().uid == request.auth.uid
         && request.auth.token.email is string
         && incoming().email.lower() == request.auth.token.email.lower()
@@ -230,7 +255,7 @@ service cloud.firestore {
       // Catatan: Guru berstatus 'blocked' / 'nonaktif' / 'pending' / 'active' ditolak untuk mengubah akun sendiri
       allow update: if isVerifiedUser()
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
+        && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
@@ -286,10 +311,10 @@ service cloud.firestore {
           )
           || (
             !isPrimaryAdmin()
-            && isOwner(userId)
+            && (isOwner(userId) || ('uid' in existing() && existing().uid == request.auth.uid))
             && existing().role == 'guru'
             && incoming().role == 'guru'
-            && existing().status == 'rejected'
+            && existing().status.lower() == 'rejected'
             && incoming().status == 'pending'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'namaLengkap',
@@ -309,7 +334,7 @@ service cloud.firestore {
             && hasMatchingAuditLog(
               incoming().lastHistoryId,
               userId,
-              'rejected',
+              existing().status,
               'pending',
               'resubmit'
             )
@@ -334,7 +359,14 @@ service cloud.firestore {
         && (
           isPrimaryAdmin()
           || (
-            incoming().targetUid == request.auth.uid
+            (
+              incoming().targetUid == request.auth.uid
+              || (
+                existsAfter(/databases/$(database)/documents/users/$(incoming().targetUid))
+                && 'uid' in getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data
+                && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.uid == request.auth.uid
+              )
+            )
             && incoming().actionType in ['register', 'resubmit']
             && incoming().newStatus == 'pending'
           )

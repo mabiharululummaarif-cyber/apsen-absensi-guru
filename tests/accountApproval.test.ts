@@ -20,23 +20,42 @@ import {
   validateRejectionReason,
 } from '../src/services/accountStatusHelpers.ts';
 
-test('normalizeAccountStatus mendukung status baru dan data lama', () => {
+test('normalizeAccountStatus mendukung status baru, variasi huruf, dan data lama', () => {
   assert.equal(normalizeAccountStatus('pending'), 'pending');
   assert.equal(normalizeAccountStatus('active'), 'active');
   assert.equal(normalizeAccountStatus('rejected'), 'rejected');
   assert.equal(normalizeAccountStatus('blocked'), 'blocked');
 
-  // Kompatibilitas data lama
+  // Kompatibilitas data lama (termasuk variasi kapitalisasi)
   assert.equal(normalizeAccountStatus('menunggu'), 'pending');
+  assert.equal(normalizeAccountStatus('Menunggu'), 'pending');
   assert.equal(normalizeAccountStatus('aktif'), 'active');
+  assert.equal(normalizeAccountStatus('Aktif'), 'active');
+  assert.equal(normalizeAccountStatus('AKTIF'), 'active');
+  assert.equal(normalizeAccountStatus('approved'), 'active');
+  assert.equal(normalizeAccountStatus('disetujui'), 'active');
+  assert.equal(normalizeAccountStatus('ditolak'), 'rejected');
   assert.equal(normalizeAccountStatus('nonaktif'), 'blocked');
+  assert.equal(normalizeAccountStatus('Nonaktif'), 'blocked');
+  assert.equal(normalizeAccountStatus('disabled'), 'blocked');
+
+  // Fallback boolean hanya ketika field status tidak ada; akun nonaktif/blocked tidak boleh jadi aktif
+  assert.equal(normalizeAccountStatus(undefined, { isActive: true }), 'active');
+  assert.equal(normalizeAccountStatus(undefined, { aktif: true }), 'active');
+  assert.equal(normalizeAccountStatus(undefined, { isActive: false }), 'blocked');
+  assert.equal(normalizeAccountStatus(undefined, { blocked: true }), 'blocked');
+  assert.equal(normalizeAccountStatus(undefined, { disabled: true }), 'blocked');
+  assert.equal(
+    normalizeAccountStatus('nonaktif', { isActive: true }),
+    'blocked',
+  );
 
   // Fallback aman untuk nilai tak dikenal
   assert.equal(normalizeAccountStatus('unknown'), 'pending');
   assert.equal(normalizeAccountStatus(undefined), 'pending');
 });
 
-test('mapUserSnapshotData mempertahankan rawStatus lama dan memetakan status kanonik', () => {
+test('mapUserSnapshotData mempertahankan rawStatus lama, field nama alternatif, dan docId', () => {
   const legacyPending = mapUserSnapshotData('uid-1', {
     uid: 'uid-1',
     namaLengkap: 'Ahmad Fauzi, S.Pd.',
@@ -46,6 +65,32 @@ test('mapUserSnapshotData mempertahankan rawStatus lama dan memetakan status kan
   });
   assert.equal(legacyPending.status, 'pending');
   assert.equal(legacyPending.rawStatus, 'menunggu');
+  assert.equal(legacyPending.docId, 'uid-1');
+
+  const legacyNameAlt = mapUserSnapshotData('legacy-doc-99', {
+    uid: 'uid-99',
+    nama: 'Drs. Hasan Basri',
+    userEmail: 'hasan@example.com',
+    status: 'Aktif',
+  });
+  assert.equal(legacyNameAlt.docId, 'legacy-doc-99');
+  assert.equal(legacyNameAlt.uid, 'uid-99');
+  assert.equal(legacyNameAlt.namaLengkap, 'Drs. Hasan Basri');
+  assert.equal(legacyNameAlt.email, 'hasan@example.com');
+  assert.equal(legacyNameAlt.role, 'guru');
+  assert.equal(legacyNameAlt.status, 'active');
+  assert.equal(legacyNameAlt.rawStatus, 'Aktif');
+
+  const legacyWithoutName = mapUserSnapshotData(
+    'uid-noname',
+    {
+      email: 'tanpanama@example.com',
+      status: 'active',
+    },
+    'tanpanama@example.com',
+  );
+  assert.equal(legacyWithoutName.namaLengkap, '');
+  assert.equal(legacyWithoutName.status, 'active');
 
   const legacyBlocked = mapUserSnapshotData('uid-2', {
     uid: 'uid-2',
@@ -160,11 +205,14 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /request\.auth\.token\.email_verified == true/);
   assert.match(rulesText, /mabiharululummaarif321@gmail\.com/);
 
-  // Isolasi PII: list hanya untuk admin utama
-  assert.match(rulesText, /allow list:\s*if isPrimaryAdmin\(\);/);
+  // Isolasi PII: list hanya untuk admin utama atau query dokumen milik sendiri yang terverifikasi
+  assert.match(
+    rulesText,
+    /allow list:\s*if isPrimaryAdmin\(\)\s*\|\|\s*\(\s*isVerifiedUser\(\)[\s\S]*resource\.data\.uid == request\.auth\.uid[\s\S]*resource\.data\.email == request\.auth\.token\.email/,
+  );
 
   // Guru hanya boleh update ketika existing().status == 'rejected' -> 'pending' (anti-bypass blocked)
-  assert.match(rulesText, /existing\(\)\.status == 'rejected'/);
+  assert.match(rulesText, /existing\(\)\.status\.lower\(\) == 'rejected'/);
   assert.match(rulesText, /incoming\(\)\.status == 'pending'/);
 
   // Penolakan oleh admin wajib alasan >= 3 karakter

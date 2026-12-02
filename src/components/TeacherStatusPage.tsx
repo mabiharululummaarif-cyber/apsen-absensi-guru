@@ -25,12 +25,14 @@ import MadrasahLogo from './MadrasahLogo';
 
 interface TeacherStatusPageProps {
   profile: UserProfile;
+  actorUid: string;
   onRefreshStatus: () => void;
   onLogout: () => Promise<void>;
 }
 
 export default function TeacherStatusPage({
   profile,
+  actorUid,
   onRefreshStatus,
   onLogout,
 }: TeacherStatusPageProps) {
@@ -85,9 +87,11 @@ export default function TeacherStatusPage({
 
     try {
       await resubmitRejectedRegistration(
-        profile.uid,
+        profile.docId ?? profile.uid,
         profile.email,
         namaLengkap,
+        actorUid,
+        profile.rawStatus ?? 'rejected',
       );
       // Perubahan status menjadi 'pending' ditangani otomatis oleh onSnapshot di App.tsx
     } catch (error) {

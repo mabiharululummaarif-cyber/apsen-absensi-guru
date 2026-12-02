@@ -1,14 +1,19 @@
 import {
   collection,
   doc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   isPrimaryAdminEmail,
+  mapUserSnapshotData,
   resolveInitialRoleForUser,
   resolveInitialStatusForUser,
   resolveNextStatusForAdminAction,
@@ -16,11 +21,71 @@ import {
   validateNamaLengkap,
   validateRejectionReason,
   type AdminAccountAction,
-  type RawAccountStatus,
   type UserProfile,
 } from './accountStatusHelpers';
 
 export * from './accountStatusHelpers';
+
+// Mencari dokumen guru lama (read-only) jika ID dokumen di koleksi users tidak sama dengan Firebase Auth UID
+export async function findLegacyUserProfile(
+  uid: string,
+  email: string | null | undefined,
+  emailVerified?: boolean,
+): Promise<UserProfile | null> {
+  if (!emailVerified) {
+    return null;
+  }
+
+  const usersRef = collection(db, 'users');
+
+  const uidSnap = await getDocs(
+    query(usersRef, where('uid', '==', uid), limit(1)),
+  );
+  if (!uidSnap.empty) {
+    const docSnap = uidSnap.docs[0];
+    return mapUserSnapshotData(
+      docSnap.id,
+      docSnap.data() as Record<string, unknown>,
+      email ?? '',
+    );
+  }
+
+  const trimmedEmail = (email ?? '').trim();
+  if (!trimmedEmail) {
+    return null;
+  }
+
+  const emailCandidates = Array.from(
+    new Set([trimmedEmail, trimmedEmail.toLowerCase()]),
+  );
+
+  for (const candidate of emailCandidates) {
+    try {
+      const emailSnap = await getDocs(
+        query(usersRef, where('email', '==', candidate), limit(1)),
+      );
+      if (!emailSnap.empty) {
+        const docSnap = emailSnap.docs[0];
+        return mapUserSnapshotData(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          trimmedEmail,
+        );
+      }
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code === 'permission-denied') {
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  return null;
+}
 
 export async function createUserProfile(
   uid: string,
@@ -99,9 +164,11 @@ export async function createUserProfile(
 }
 
 export async function resubmitRejectedRegistration(
-  uid: string,
+  targetDocId: string,
   email: string,
   namaLengkap: string,
+  actorUid = targetDocId,
+  previousStatus = 'rejected',
 ): Promise<void> {
   const trimmedName = namaLengkap.trim();
   const validationError = validateNamaLengkap(trimmedName);
@@ -114,11 +181,11 @@ export async function resubmitRejectedRegistration(
     throw new Error('Email Google tidak ditemukan.');
   }
 
-  const userPath = `users/${uid}`;
+  const userPath = `users/${targetDocId}`;
   const historyRef = doc(collection(db, 'statusHistory'));
   const batch = writeBatch(db);
 
-  batch.update(doc(db, 'users', uid), {
+  batch.update(doc(db, 'users', targetDocId), {
     namaLengkap: trimmedName,
     status: 'pending',
     statusReason: '',
@@ -128,14 +195,14 @@ export async function resubmitRejectedRegistration(
   });
 
   batch.set(historyRef, {
-    targetUid: uid,
+    targetUid: targetDocId,
     targetName: trimmedName,
     targetEmail: normalizedEmail,
-    previousStatus: 'rejected',
+    previousStatus,
     newStatus: 'pending',
     actionType: 'resubmit',
     reason: 'Data diperbaiki dan diajukan ulang oleh guru',
-    changedByUid: uid,
+    changedByUid: actorUid,
     changedByEmail: normalizedEmail,
     changedAt: serverTimestamp(),
   });
@@ -183,6 +250,7 @@ export async function updateTeacherAccountStatus({
   adminUid,
   adminEmail,
 }: UpdateTeacherStatusParams): Promise<void> {
+  const targetDocId = targetUser.docId ?? targetUser.uid;
   if (targetUser.role !== 'guru' || targetUser.uid === adminUid) {
     throw new Error('Perubahan status hanya berlaku untuk akun guru.');
   }
@@ -197,8 +265,7 @@ export async function updateTeacherAccountStatus({
     }
   }
 
-  const previousStatus: RawAccountStatus =
-    targetUser.rawStatus ?? targetUser.status;
+  const previousStatus = targetUser.rawStatus ?? targetUser.status;
   const profileStatusReason =
     action === 'reject' || action === 'block' ? sanitizedReason : '';
 
@@ -210,11 +277,15 @@ export async function updateTeacherAccountStatus({
         ? 'Akun diblokir oleh admin utama'
         : 'Akun diaktifkan kembali oleh admin utama');
 
-  const userPath = `users/${targetUser.uid}`;
+  const safeTargetName =
+    targetUser.namaLengkap.trim() ||
+    targetUser.email.trim() ||
+    'Guru Terdaftar';
+  const userPath = `users/${targetDocId}`;
   const historyRef = doc(collection(db, 'statusHistory'));
   const batch = writeBatch(db);
 
-  batch.update(doc(db, 'users', targetUser.uid), {
+  batch.update(doc(db, 'users', targetDocId), {
     status: nextStatus,
     statusReason: profileStatusReason,
     reviewedByUid: adminUid,
@@ -225,8 +296,8 @@ export async function updateTeacherAccountStatus({
   });
 
   batch.set(historyRef, {
-    targetUid: targetUser.uid,
-    targetName: targetUser.namaLengkap.trim(),
+    targetUid: targetDocId,
+    targetName: safeTargetName,
     targetEmail: targetUser.email.trim(),
     previousStatus,
     newStatus: nextStatus,
