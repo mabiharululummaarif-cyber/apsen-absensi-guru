@@ -19,15 +19,11 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Satu-satunya admin utama APSEN, diverifikasi dari token Google terverifikasi
+    // Admin utama tunggal APSEN, diverifikasi dari token Google terverifikasi
     function isPrimaryAdmin() {
       return isVerifiedUser()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'mabiharululummaarif321@gmail.com';
-    }
-
-    function isAdmin() {
-      return isPrimaryAdmin();
     }
 
     function isValidId(id) {
@@ -43,6 +39,37 @@ service cloud.firestore {
 
     function existing() {
       return resource.data;
+    }
+
+    function isKnownStatus(status) {
+      return status is string
+        && status in [
+          'pending',
+          'active',
+          'rejected',
+          'blocked',
+          'menunggu',
+          'aktif',
+          'nonaktif'
+        ];
+    }
+
+    function isCanonicalStatus(status) {
+      return status is string
+        && status in ['pending', 'active', 'rejected', 'blocked'];
+    }
+
+    function expectedAdminAction(prevStatus, nextStatus) {
+      return (prevStatus in ['pending', 'menunggu'] && nextStatus == 'active') ? 'approve'
+        : (prevStatus in ['pending', 'menunggu'] && nextStatus == 'rejected') ? 'reject'
+        : (prevStatus in ['pending', 'menunggu', 'active', 'aktif', 'rejected'] && nextStatus == 'blocked') ? 'block'
+        : (prevStatus == 'rejected' && nextStatus == 'active') ? 'approve'
+        : (prevStatus in ['blocked', 'nonaktif'] && nextStatus == 'active') ? 'reactivate'
+        : 'invalid';
+    }
+
+    function isValidAdminTransition(prevStatus, nextStatus) {
+      return expectedAdminAction(prevStatus, nextStatus) != 'invalid';
     }
 
     function isValidUserProfile(data, userId) {
@@ -61,6 +88,11 @@ service cloud.firestore {
           'email',
           'role',
           'status',
+          'statusReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'lastHistoryId',
+          'statusUpdatedAt',
           'createdAt',
           'updatedAt'
         ])
@@ -74,22 +106,83 @@ service cloud.firestore {
         && data.email.size() <= 254
         && data.role is string
         && data.role in ['guru', 'admin']
-        && data.status is string
-        && data.status in ['menunggu', 'aktif', 'nonaktif']
+        && isKnownStatus(data.status)
+        && (!('statusReason' in data) || (data.statusReason is string && data.statusReason.size() <= 500))
+        && (!('reviewedByUid' in data) || isValidId(data.reviewedByUid))
+        && (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() >= 5 && data.reviewedByEmail.size() <= 254))
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && (!('statusUpdatedAt' in data) || data.statusUpdatedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidStatusHistory(data) {
+      return data.keys().hasAll([
+          'targetUid',
+          'targetName',
+          'targetEmail',
+          'previousStatus',
+          'newStatus',
+          'actionType',
+          'reason',
+          'changedByUid',
+          'changedByEmail',
+          'changedAt'
+        ])
+        && data.keys().hasOnly([
+          'targetUid',
+          'targetName',
+          'targetEmail',
+          'previousStatus',
+          'newStatus',
+          'actionType',
+          'reason',
+          'changedByUid',
+          'changedByEmail',
+          'changedAt'
+        ])
+        && isValidId(data.targetUid)
+        && data.targetName is string
+        && data.targetName.size() >= 3
+        && data.targetName.size() <= 120
+        && data.targetEmail is string
+        && data.targetEmail.size() >= 5
+        && data.targetEmail.size() <= 254
+        && data.previousStatus is string
+        && (data.previousStatus == 'none' || isKnownStatus(data.previousStatus))
+        && isCanonicalStatus(data.newStatus)
+        && data.actionType is string
+        && data.actionType in ['register', 'resubmit', 'approve', 'reject', 'block', 'reactivate']
+        && data.reason is string
+        && data.reason.size() <= 500
+        && (data.newStatus != 'rejected' || data.reason.size() >= 3)
+        && isValidId(data.changedByUid)
+        && data.changedByEmail is string
+        && data.changedByEmail.size() >= 5
+        && data.changedByEmail.size() <= 254
+        && data.changedAt is timestamp;
+    }
+
+    function hasMatchingAuditLog(historyId, userId, prevStatus, nextStatus, expectedAction) {
+      return existsAfter(/databases/$(database)/documents/statusHistory/$(historyId))
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.targetUid == userId
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.previousStatus == prevStatus
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.newStatus == nextStatus
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.actionType == expectedAction
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.changedByUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/statusHistory/$(historyId)).data.changedAt == request.time;
+    }
+
     match /users/{userId} {
       // Isolasi PII: hanya pemilik akun atau admin utama terverifikasi yang dapat membaca dokumen ini
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryAdmin());
 
-      // Pembacaan daftar pengguna hanya untuk admin utama terverifikasi (tanpa get/exists di allow list)
-      allow list: if isAdmin();
+      // Daftar pendaftar dan akun guru hanya dapat dilihat admin utama terverifikasi
+      allow list: if isPrimaryAdmin();
 
       // Pembuatan profil:
-      // - Admin utama wajib ber-role 'admin' dan langsung berstatus 'aktif'
-      // - Pendaftar guru baru wajib ber-role 'guru' dan berstatus 'menunggu'
+      // - Admin utama langsung aktif dengan role 'admin'
+      // - Pendaftar guru baru wajib ber-role 'guru', berstatus 'pending', dan mencatat audit log 'register' atomik
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId)
@@ -103,19 +196,38 @@ service cloud.firestore {
           (
             isPrimaryAdmin()
             && incoming().role == 'admin'
-            && incoming().status == 'aktif'
+            && incoming().status == 'active'
+            && !('statusReason' in incoming())
+            && !('reviewedByUid' in incoming())
+            && !('reviewedByEmail' in incoming())
+            && !('lastHistoryId' in incoming())
           )
           || (
             !isPrimaryAdmin()
             && incoming().role == 'guru'
-            && incoming().status == 'menunggu'
+            && incoming().status == 'pending'
+            && !('statusReason' in incoming())
+            && !('reviewedByUid' in incoming())
+            && !('reviewedByEmail' in incoming())
+            && 'statusUpdatedAt' in incoming()
+            && incoming().statusUpdatedAt == request.time
+            && 'lastHistoryId' in incoming()
+            && isValidId(incoming().lastHistoryId)
+            && hasMatchingAuditLog(
+              incoming().lastHistoryId,
+              userId,
+              'none',
+              'pending',
+              'register'
+            )
           )
         );
 
       // Pembaruan profil:
-      // 1) Admin utama memperbarui profilnya sendiri (termasuk sinkronisasi role ke 'admin' jika sebelumnya 'guru')
-      // 2) Admin utama memperbarui profil guru lain tanpa pernah mengangkat menjadi 'admin'
-      // 3) Guru memperbarui nama lengkap miliknya sendiri tanpa menyentuh role atau status
+      // 1) Admin utama menyinkronkan profil miliknya sendiri
+      // 2) Admin utama menyetujui/menolak/memblokir/mengaktifkan kembali akun guru (atomik dengan statusHistory)
+      // 3) Guru berstatus 'rejected' memperbaiki nama lengkap & mengajukan ulang ('rejected' -> 'pending') atomik dengan statusHistory
+      // Catatan: Guru berstatus 'blocked' / 'nonaktif' / 'pending' / 'active' ditolak untuk mengubah akun sendiri
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
@@ -128,7 +240,7 @@ service cloud.firestore {
             isPrimaryAdmin()
             && isOwner(userId)
             && incoming().role == 'admin'
-            && incoming().status == 'aktif'
+            && incoming().status == 'active'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'namaLengkap',
               'role',
@@ -139,27 +251,102 @@ service cloud.firestore {
           || (
             isPrimaryAdmin()
             && !isOwner(userId)
-            && incoming().role == existing().role
+            && existing().role == 'guru'
             && incoming().role == 'guru'
+            && isCanonicalStatus(incoming().status)
+            && isValidAdminTransition(existing().status, incoming().status)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'namaLengkap',
               'status',
+              'statusReason',
+              'reviewedByUid',
+              'reviewedByEmail',
+              'lastHistoryId',
+              'statusUpdatedAt',
               'updatedAt'
             ])
+            && 'statusReason' in incoming()
+            && (incoming().status != 'rejected' || incoming().statusReason.size() >= 3)
+            && 'reviewedByUid' in incoming()
+            && incoming().reviewedByUid == request.auth.uid
+            && 'reviewedByEmail' in incoming()
+            && request.auth.token.email is string
+            && incoming().reviewedByEmail.lower() == request.auth.token.email.lower()
+            && 'statusUpdatedAt' in incoming()
+            && incoming().statusUpdatedAt == request.time
+            && 'lastHistoryId' in incoming()
+            && isValidId(incoming().lastHistoryId)
+            && (!('lastHistoryId' in existing()) || incoming().lastHistoryId != existing().lastHistoryId)
+            && hasMatchingAuditLog(
+              incoming().lastHistoryId,
+              userId,
+              existing().status,
+              incoming().status,
+              expectedAdminAction(existing().status, incoming().status)
+            )
           )
           || (
             !isPrimaryAdmin()
             && isOwner(userId)
-            && incoming().role == existing().role
-            && incoming().status == existing().status
+            && existing().role == 'guru'
+            && incoming().role == 'guru'
+            && existing().status == 'rejected'
+            && incoming().status == 'pending'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'namaLengkap',
+              'status',
+              'statusReason',
+              'lastHistoryId',
+              'statusUpdatedAt',
               'updatedAt'
             ])
+            && 'statusReason' in incoming()
+            && incoming().statusReason == ''
+            && 'statusUpdatedAt' in incoming()
+            && incoming().statusUpdatedAt == request.time
+            && 'lastHistoryId' in incoming()
+            && isValidId(incoming().lastHistoryId)
+            && (!('lastHistoryId' in existing()) || incoming().lastHistoryId != existing().lastHistoryId)
+            && hasMatchingAuditLog(
+              incoming().lastHistoryId,
+              userId,
+              'rejected',
+              'pending',
+              'resubmit'
+            )
           )
         );
 
       allow delete: if false;
+    }
+
+    match /statusHistory/{historyId} {
+      // Hanya admin utama yang dapat membaca dan memfilter seluruh log riwayat aktivitas
+      allow get, list: if isPrimaryAdmin();
+
+      // Pembuatan riwayat wajib terverifikasi, cocok dengan pelaku token, dan terikat atomik dengan /users/{targetUid}
+      allow create: if isVerifiedUser()
+        && isValidId(historyId)
+        && isValidStatusHistory(incoming())
+        && incoming().changedByUid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().changedByEmail.lower() == request.auth.token.email.lower()
+        && incoming().changedAt == request.time
+        && (
+          isPrimaryAdmin()
+          || (
+            incoming().targetUid == request.auth.uid
+            && incoming().actionType in ['register', 'resubmit']
+            && incoming().newStatus == 'pending'
+          )
+        )
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().targetUid))
+        && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.lastHistoryId == historyId
+        && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.status == incoming().newStatus
+        && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.namaLengkap == incoming().targetName
+        && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.email == incoming().targetEmail;
+
+      // Riwayat aktivitas bersifat immutable (tidak dapat diubah atau dihapus)
+      allow update, delete: if false;
     }
 
     // Koleksi /admins dikunci penuh karena penetapan admin utama memakai token Google terverifikasi

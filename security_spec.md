@@ -1,28 +1,39 @@
-# Spesifikasi Keamanan Firestore APSEN
+# Spesifikasi Keamanan Firestore APSEN (Tahap 1: Pendaftaran & Persetujuan Akun Guru)
 
-## 1. Invarian Data
-1. Satu akun Google (satu `uid` Firebase Auth terverifikasi) hanya boleh memiliki tepat satu dokumen profil di `/users/{uid}`.
-2. Akun admin utama tunggal APSEN adalah `mabiharululummaarif321@gmail.com` yang diverifikasi langsung oleh server Firestore melalui klaim token JWT Google (`request.auth.token.email_verified == true && request.auth.token.email.lower() == 'mabiharululummaarif321@gmail.com'`).
-3. Pada saat pembuatan dokumen (`create`):
-   - Jika pemilik akun adalah admin utama terverifikasi (`mabiharululummaarif321@gmail.com`), `role` wajib bernilai `'admin'` dan `status` wajib bernilai `'aktif'`.
-   - Untuk seluruh pengguna Google lainnya, `role` wajib bernilai `'guru'` dan `status` wajib bernilai `'menunggu'`. Tidak ada pendaftaran admin atau aktivasi mandiri dari akun guru.
-4. Field `email` wajib sama dengan `request.auth.token.email` (case-insensitive) dari token Google terverifikasi (`email_verified == true`).
-5. Pengguna guru tidak dapat membaca daftar atau profil guru lain (`allow list` hanya untuk admin utama terverifikasi, `allow get` hanya pemilik atau admin utama), tidak dapat mengubah `role`, `status`, `uid`, `email`, maupun `createdAt`, dan tidak dapat menghapus akun.
-6. Tidak ada penambahan admin baru: bahkan admin utama tidak dapat mengubah `role` akun guru menjadi `'admin'` dan tidak dapat menghapus profil guru (`allow delete: if false`).
-7. Koleksi `/admins/{adminId}` dikunci penuh (`allow read, write: if false`) karena penentuan hak admin utama menggunakan token Google terverifikasi langsung di aturan keamanan.
-8. Field `createdAt` dan `updatedAt` wajib diverifikasi dengan `request.time` (waktu server).
+## 1. Invarian Data & Keamanan
+1. **Identitas Tunggal Berbasis UID**: Satu akun Google (`uid` Firebase Authentication dengan `email_verified == true`) hanya boleh memiliki tepat satu dokumen di `/users/{uid}`. Pendaftaran ganda pada UID yang sama selalu ditolak karena `create` tidak dapat menimpa dokumen yang sudah ada.
+2. **Admin Utama Tunggal**: Akun admin utama tunggal APSEN adalah `mabiharululummaarif321@gmail.com`, diverifikasi langsung oleh Firestore Security Rules melalui klaim JWT (`request.auth.token.email_verified == true && request.auth.token.email.lower() == 'mabiharululummaarif321@gmail.com'`).
+3. **Registrasi Guru Baru (`create`)**:
+   - Pengguna selain admin utama wajib menetapkan `role: 'guru'`, `status: 'pending'`, `uid == request.auth.uid`, `email == request.auth.token.email`, serta `createdAt == request.time`, `updatedAt == request.time`, `statusUpdatedAt == request.time`.
+   - Tidak diperbolehkan mengisi `statusReason`, `reviewedByUid`, atau `reviewedByEmail` saat registrasi baru.
+   - Wajib disertai penulisan dokumen audit baru di `/statusHistory/{lastHistoryId}` (`actionType: 'register'`, `previousStatus: 'none'`, `newStatus: 'pending'`) dalam `writeBatch` yang sama (`getAfter`).
+4. **Anti-Bypass Akun Diblokir & Kontrol Update Guru**:
+   - Guru dilarang mengubah `uid`, `email`, `role`, `createdAt`, `reviewedByUid`, maupun `reviewedByEmail`.
+   - Guru **hanya** dapat memperbarui dokumennya sendiri ketika status saat ini adalah `'rejected'` dan status barunya wajib `'pending'`, serta hanya dapat mengubah `['namaLengkap', 'status', 'statusReason', 'statusUpdatedAt', 'updatedAt', 'lastHistoryId']` dengan `statusReason == ''` dan disertai entri `/statusHistory/{lastHistoryId}` (`actionType: 'resubmit'`) secara atomik.
+   - Guru berstatus `'blocked'`, `'nonaktif'`, `'pending'`, `'menunggu'`, `'active'`, atau `'aktif'` **tidak dapat** mengubah status ataupun data akunnya sendiri.
+5. **Aksi Admin Utama & Kompatibilitas Data Lama**:
+   - Admin utama dapat memproses akun berstatus lama (`'menunggu'`, `'aktif'`, `'nonaktif'`) maupun baru (`'pending'`, `'active'`, `'rejected'`, `'blocked'`) menjadi `'active'`, `'rejected'`, atau `'blocked'`.
+   - Admin tidak dapat mengangkat guru menjadi `'admin'` dan tidak dapat menghapus akun (`allow delete: if false`).
+   - Penolakan (`status == 'rejected'`) wajib menyertakan `statusReason` dan `history.reason` minimal 3 karakter.
+   - Setiap perubahan status oleh admin wajib mencatat `reviewedByUid`, `reviewedByEmail`, `statusUpdatedAt`, `updatedAt`, dan dokumen audit `/statusHistory/{lastHistoryId}` secara atomik.
+6. **Isolasi PII & Riwayat Audit**:
+   - Guru hanya dapat membaca (`get`) dokumen `/users/{uid}` miliknya sendiri; `list` seluruh `/users` dan seluruh akses baca (`get`, `list`) ke `/statusHistory` hanya diizinkan bagi admin utama terverifikasi.
+   - Koleksi `/statusHistory/{historyId}` bersifat *append-only* (`allow update, delete: if false`), dan setiap `create` di `/statusHistory` wajib terhubung atomik (`getAfter`) dengan pembaruan `lastHistoryId` pada `/users/{targetUid}`.
+7. **Koleksi `/admins/{adminId}`**: Tetap dikunci penuh (`allow read, write: if false`).
 
-## 2. Skenario Uji Serangan ("Dirty Dozen" Payloads)
-Seluruh skenario di bawah wajib ditolak (`PERMISSION_DENIED`):
-1. **Unauthenticated read/write**: Membaca atau menulis `/users/{uid}` tanpa login.
-2. **Self-assign admin role on create**: Pengguna selain `mabiharululummaarif321@gmail.com` mengirim `{ ..., role: 'admin', status: 'aktif' }` saat registrasi baru.
-3. **Self-activate status on create**: Guru baru mencoba mendaftar langsung dengan `{ ..., role: 'guru', status: 'aktif' }` untuk melewati persetujuan admin.
-4. **Privilege escalation on update**: Guru mengubah field `role` miliknya dari `'guru'` menjadi `'admin'`.
-5. **Promote other user to admin**: Admin atau pengguna mencoba mengubah `role` akun guru menjadi `'admin'`.
-6. **Status self-tampering on update**: Guru mengubah field `status` miliknya dari `'menunggu'` menjadi `'aktif'` atau `'nonaktif'`.
-7. **Cross-user profile creation**: User A (termasuk admin) mencoba membuat dokumen `/users/userB` milik orang lain.
-8. **Cross-user PII read (`get`)**: Guru A mencoba membaca dokumen `/users/guruB` yang berisi email guru lain.
-9. **Collection scraping (`list`)**: Guru A mencoba `getDocs(collection(db, 'users'))` untuk mengunduh seluruh daftar/email guru.
-10. **Email spoofing / unverified admin claim**: Akun dengan `email_verified: false` meskipun memakai email admin mencoba membaca/menulis dengan hak admin, atau mengirim `email` berbeda dari token Google.
-11. **Shadow field injection**: Menyisipkan field liar seperti `isAdmin: true` atau `password: '123'` di luar whitelist.
-12. **Timestamp spoofing / immortal tamper**: Mengubah `uid`, `email`, `createdAt`, atau mengirim waktu klien palsu (`updatedAt != request.time`), atau memanipulasi `/admins/{uid}`.
+## 2. Skenario Uji Serangan ("Dirty Dozen+")
+Seluruh skenario berikut wajib menghasilkan penolakan (`PERMISSION_DENIED`) oleh Firestore Rules:
+1. **Unauthenticated access**: Membaca atau menulis `/users/{uid}` atau `/statusHistory/{id}` tanpa autentikasi.
+2. **Self-assign admin role on create**: Pengguna non-admin mengirim `role: 'admin', status: 'active'` saat registrasi.
+3. **Self-activate status on create**: Pendaftar guru mengirim `role: 'guru', status: 'active'` saat registrasi.
+4. **Privilege escalation on update**: Guru mengubah `role` dari `'guru'` ke `'admin'`.
+5. **Promote teacher to admin**: Admin atau pengguna mencoba mengubah `role` guru lain menjadi `'admin'`.
+6. **Self-approve from pending**: Guru berstatus `'pending'` atau `'menunggu'` mencoba mengubah `status` menjadi `'active'`.
+7. **Blocked user bypass via update**: Guru berstatus `'blocked'` atau `'nonaktif'` mencoba mengubah `status` menjadi `'pending'` atau `'active'`.
+8. **Blocked user bypass via duplicate create**: Guru berstatus `'blocked'` mencoba membuat ulang dokumen `/users/{uid}` miliknya.
+9. **Reject without mandatory reason**: Admin mencoba mengubah status guru ke `'rejected'` dengan `statusReason: ''` atau `reason` kurang dari 3 karakter.
+10. **Status tamper without audit log**: Admin atau guru rejected mencoba mengubah `status` di `/users/{uid}` tanpa menyertakan dokumen `/statusHistory/{lastHistoryId}` baru dalam batch yang sama.
+11. **Forged audit log without user update**: Pengguna/admin mencoba menulis langsung ke `/statusHistory/{id}` tanpa transaksi atomik pada `/users/{targetUid}`.
+12. **Audit log tampering (update/delete)**: Admin atau guru mencoba mengedit atau menghapus entri `/statusHistory/{id}`.
+13. **Cross-user PII read / list scraping**: Guru membaca `/users/{guruLain}` (`get`), `users` (`list`), atau `statusHistory` (`get`/`list`).
+14. **Email spoofing, unverified token & shadow fields**: Token `email_verified: false`, email tidak cocok token, field liar (`isAdmin: true`), atau timestamp palsu (`updatedAt != request.time`).

@@ -14,7 +14,7 @@
         },
         "namaLengkap": {
           "type": "string",
-          "description": "Nama lengkap guru/admin beserta gelar akademik (contoh: Ahmad, S.Pd.I.).",
+          "description": "Nama lengkap guru/admin beserta gelar akademik (contoh: Ahmad Fauzi, S.Pd.).",
           "minLength": 3,
           "maxLength": 120
         },
@@ -32,8 +32,40 @@
         },
         "status": {
           "type": "string",
-          "description": "Status persetujuan dan keaktifan akun pengguna ('menunggu' untuk pendaftar guru baru, 'aktif' untuk admin utama atau guru yang disetujui).",
-          "enum": ["menunggu", "aktif", "nonaktif"]
+          "description": "Status persetujuan dan keaktifan akun pengguna (standar baru: pending, active, rejected, blocked; kompatibel data lama: menunggu, aktif, nonaktif).",
+          "enum": ["pending", "active", "rejected", "blocked", "menunggu", "aktif", "nonaktif"]
+        },
+        "statusReason": {
+          "type": "string",
+          "description": "Alasan penolakan atau pemblokiran terkini yang ditampilkan kepada guru/admin (string kosong jika tidak ada).",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "description": "UID admin utama terakhir yang memperbarui status akun.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email admin utama terakhir yang memperbarui status akun.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "lastHistoryId": {
+          "type": "string",
+          "description": "ID dokumen statusHistory terakhir yang dibuat secara atomik bersama perubahan status.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "statusUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat status akun terakhir kali berubah."
         },
         "createdAt": {
           "type": "string",
@@ -54,6 +86,85 @@
         "status",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "StatusHistoryEntry": {
+      "title": "StatusHistoryEntry",
+      "description": "Catatan riwayat audit yang tidak dapat diubah untuk setiap pendaftaran, pengajuan ulang, persetujuan, penolakan, pemblokiran, dan pengaktifan kembali akun.",
+      "type": "object",
+      "properties": {
+        "targetUid": {
+          "type": "string",
+          "description": "UID akun guru yang statusnya berubah.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetName": {
+          "type": "string",
+          "description": "Nama lengkap beserta gelar guru pada saat perubahan terjadi.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "targetEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Google akun guru yang statusnya berubah.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "previousStatus": {
+          "type": "string",
+          "description": "Status akun sebelum perubahan.",
+          "enum": ["none", "pending", "active", "rejected", "blocked", "menunggu", "aktif", "nonaktif"]
+        },
+        "newStatus": {
+          "type": "string",
+          "description": "Status akun sesudah perubahan.",
+          "enum": ["pending", "active", "rejected", "blocked"]
+        },
+        "actionType": {
+          "type": "string",
+          "description": "Jenis aksi transisi status yang terjadi.",
+          "enum": ["register", "resubmit", "approve", "reject", "block", "reactivate"]
+        },
+        "reason": {
+          "type": "string",
+          "description": "Alasan atau keterangan perubahan status (wajib diisi saat status menjadi rejected).",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "changedByUid": {
+          "type": "string",
+          "description": "UID pelaku perubahan status (admin utama atau guru saat mendaftar/mengajukan ulang).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "changedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Google pelaku perubahan status.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "changedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat perubahan status dicatat."
+        }
+      },
+      "required": [
+        "targetUid",
+        "targetName",
+        "targetEmail",
+        "previousStatus",
+        "newStatus",
+        "actionType",
+        "reason",
+        "changedByUid",
+        "changedByEmail",
+        "changedAt"
       ]
     },
     "AdminAccount": {
@@ -83,6 +194,12 @@
         "$ref": "#/entities/UserProfile"
       },
       "description": "Menyimpan satu dokumen profil per UID pengguna Google terverifikasi."
+    },
+    "/statusHistory/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/StatusHistoryEntry"
+      },
+      "description": "Menyimpan riwayat audit append-only untuk setiap pendaftaran dan perubahan status akun guru."
     },
     "/admins/{adminId}": {
       "schema": {

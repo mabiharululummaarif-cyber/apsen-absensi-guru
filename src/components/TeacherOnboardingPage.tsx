@@ -20,6 +20,7 @@ interface TeacherOnboardingPageProps {
   uid: string;
   email: string;
   emailVerified: boolean;
+  initialDisplayName?: string | null;
   onLogout: () => Promise<void>;
 }
 
@@ -27,9 +28,12 @@ export default function TeacherOnboardingPage({
   uid,
   email,
   emailVerified,
+  initialDisplayName,
   onLogout,
 }: TeacherOnboardingPageProps) {
-  const [namaLengkap, setNamaLengkap] = useState('');
+  const [namaLengkap, setNamaLengkap] = useState(() =>
+    (initialDisplayName ?? '').trim().slice(0, NAMA_LENGKAP_MAX_LENGTH),
+  );
   const [fieldError, setFieldError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -88,11 +92,18 @@ export default function TeacherOnboardingPage({
 
     try {
       await createUserProfile(uid, email, namaLengkap, emailVerified);
-      // Navigasi ke Dashboard ditangani otomatis oleh onSnapshot di App.tsx
-    } catch {
-      setSubmitError(
-        'Gagal menyimpan identitas guru. Periksa koneksi internet lalu coba lagi.',
-      );
+      // Navigasi ke status pending ditangani otomatis oleh onSnapshot di App.tsx
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : '';
+      if (rawMessage.includes('PERMISSION_DENIED')) {
+        setSubmitError(
+          'Pendaftaran tidak dapat diproses karena akun sudah terdaftar atau akses ditolak. Coba muat ulang halaman.',
+        );
+      } else {
+        setSubmitError(
+          'Gagal mengirim pendaftaran. Periksa koneksi internet lalu coba lagi.',
+        );
+      }
       setIsSaving(false);
     }
   };
@@ -132,12 +143,12 @@ export default function TeacherOnboardingPage({
         </header>
 
         {!isMobileKeyboardOpen && (
-          <div className="mt-6 mb-4 text-center">
+          <div className="mt-5 mb-4 text-center">
             <h1 className="text-[22px] sm:text-[24px] font-bold tracking-tight text-heading leading-tight">
-              Lengkapi Identitas Guru
+              Pendaftaran Akun Guru
             </h1>
             <p className="mt-1.5 text-[14px] sm:text-[15px] font-semibold text-text-muted leading-snug">
-              Isi nama lengkap beserta gelar sebelum masuk ke Dashboard.
+              Lengkapi nama lengkap beserta gelar sebelum ditinjau oleh admin.
             </p>
           </div>
         )}
@@ -156,7 +167,7 @@ export default function TeacherOnboardingPage({
         )}
 
         <section
-          aria-label="Formulir identitas guru baru"
+          aria-label="Formulir pendaftaran akun guru"
           className={`bg-bg-surface rounded-[24px] sm:rounded-[28px] border border-border-card px-5 py-5 sm:px-7 sm:py-6 shadow-[0_4px_10px_-2px_rgba(11,42,91,0.08),0_14px_28px_-6px_rgba(30,91,216,0.18),0_24px_44px_-12px_rgba(11,42,91,0.12),inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-2px_0_rgba(185,211,250,0.45)] ${
             isMobileKeyboardOpen ? 'mt-3' : ''
           }`}
@@ -168,7 +179,7 @@ export default function TeacherOnboardingPage({
                 className="flex items-center gap-2 text-sm sm:text-[15px] font-extrabold text-heading mb-1"
               >
                 <UserRound className="w-4 h-4 text-heading shrink-0" aria-hidden="true" />
-                <span>Nama Lengkap Beserta Gelar</span>
+                <span>Nama lengkap beserta gelar</span>
               </label>
               <input
                 ref={nameInputRef}
@@ -197,20 +208,22 @@ export default function TeacherOnboardingPage({
                   }, 120);
                 }}
                 aria-invalid={Boolean(fieldError)}
-                aria-describedby={fieldError ? 'nama-lengkap-error' : undefined}
+                aria-describedby={
+                  fieldError ? 'nama-lengkap-error' : 'nama-lengkap-hint'
+                }
                 onChange={(e) => {
                   setNamaLengkap(e.target.value);
                   if (fieldError) setFieldError('');
                   if (submitError) setSubmitError('');
                 }}
-                placeholder="Contoh: Ahmad, S.Pd.I."
+                placeholder="Contoh: Ahmad Fauzi, S.Pd."
                 className={`w-full h-[48px] sm:h-[52px] px-4 rounded-2xl border-2 bg-bg-surface text-[16px] font-semibold text-heading placeholder:font-semibold placeholder:text-text-placeholder transition-colors duration-150 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-70 disabled:cursor-not-allowed ${
                   fieldError
                     ? 'border-error focus:border-error focus:ring-3 focus:ring-error/20'
                     : 'border-border-input focus:border-primary focus:ring-3 focus:ring-primary/20'
                 }`}
               />
-              {fieldError && (
+              {fieldError ? (
                 <p
                   id="nama-lengkap-error"
                   role="alert"
@@ -218,6 +231,13 @@ export default function TeacherOnboardingPage({
                 >
                   <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{fieldError}</span>
+                </p>
+              ) : (
+                <p
+                  id="nama-lengkap-hint"
+                  className="mt-1 text-xs font-semibold text-text-muted"
+                >
+                  Periksa atau tambahkan gelar Anda jika belum lengkap.
                 </p>
               )}
             </div>
@@ -228,7 +248,7 @@ export default function TeacherOnboardingPage({
                 className="flex items-center gap-2 text-sm sm:text-[15px] font-extrabold text-heading mb-1"
               >
                 <Mail className="w-4 h-4 text-heading shrink-0" aria-hidden="true" />
-                <span>Email Google</span>
+                <span>Email</span>
               </label>
               <div className="relative">
                 <input
@@ -246,7 +266,7 @@ export default function TeacherOnboardingPage({
                 />
               </div>
               <p className="mt-1 text-xs font-semibold text-text-muted">
-                Diambil otomatis dari akun Google dan tidak dapat diubah.
+                Otomatis dari akun Google terverifikasi dan tidak dapat diubah.
               </p>
             </div>
 
@@ -259,7 +279,9 @@ export default function TeacherOnboardingPage({
                 {isSaving && (
                   <Loader2 className="w-5 h-5 animate-spin motion-safe-spin" aria-hidden="true" />
                 )}
-                <span>{isSaving ? 'Menyimpan...' : 'Simpan & Masuk Dashboard'}</span>
+                <span>
+                  {isSaving ? 'Mengirim pendaftaran...' : 'Kirim Pendaftaran'}
+                </span>
               </button>
             </div>
           </form>

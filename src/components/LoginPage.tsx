@@ -245,8 +245,8 @@ export default function LoginPage({
           </p>
         </div>
 
-        {/* Bagian 3: Pesan error (jika ada) dan kartu login terangkat seimbang */}
-        <div className="mt-4 sm:mt-5 [@media(max-height:640px)]:mt-3">
+        {/* Bagian 3: Pesan error (jika ada) dan kartu login */}
+        <div className="mt-[clamp(24px,13.5dvh,116px)] sm:mt-5 [@media(max-height:680px)]:mt-5 [@media(max-height:600px)]:mt-3 pb-2">
           {/* Pesan error login tunggal di atas kartu */}
           {authError && (
             <div
