@@ -7,6 +7,8 @@ on:
       - 'firestore.rules'
       - 'firebase.json'
       - 'package.json'
+      - 'package-lock.json'
+      - 'bun.lock'
       - 'tests/**'
       - 'src/services/absensiHelpers.ts'
       - '.github/workflows/firestore-rules-test.yml'
@@ -15,6 +17,8 @@ on:
       - 'firestore.rules'
       - 'firebase.json'
       - 'package.json'
+      - 'package-lock.json'
+      - 'bun.lock'
       - 'tests/**'
       - 'src/services/absensiHelpers.ts'
       - '.github/workflows/firestore-rules-test.yml'
@@ -35,6 +39,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Siapkan Java 21 LTS untuk Firebase Emulator
         uses: actions/setup-java@v4
@@ -48,8 +53,8 @@ jobs:
           path: ~/.cache/firebase/emulators
           key: ${{ runner.os }}-firebase-emulators-v1
 
-      - name: Instal dependensi proyek
-        run: npm install --no-audit --no-fund
+      - name: Instal dependensi proyek secara konsisten dari lockfile
+        run: npm ci --no-audit --no-fund
 
       - name: Instal Firebase CLI (lokal runner tanpa akses produksi)
         run: npm install --global firebase-tools
