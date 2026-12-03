@@ -20,6 +20,12 @@ import {
   validateNamaLengkap,
   validateRejectionReason,
 } from '../src/services/accountStatusHelpers.ts';
+import {
+  buildAbsenDocId,
+  formatWitaDateKey,
+  formatWitaJamMenit,
+  formatWitaTanggalLengkap,
+} from '../src/services/absensiHelpers.ts';
 
 test('normalizeAccountStatus mendukung status baru, variasi huruf, dan data lama', () => {
   assert.equal(normalizeAccountStatus('pending'), 'pending');
@@ -197,6 +203,7 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   // Blueprint memiliki semua koleksi yang diperlukan
   assert.ok(blueprint.firestore['/users/{userId}']);
   assert.ok(blueprint.firestore['/statusHistory/{historyId}']);
+  assert.ok(blueprint.firestore['/absensi/{absenId}']);
   assert.ok(blueprint.firestore['/admins/{adminId}']);
 
   // Catch-all default deny
@@ -235,6 +242,15 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
     rulesText,
     /allow delete:\s*if isPrimaryAdmin\(\)[\s\S]*resource\.data\.targetUid != request\.auth\.uid/,
   );
+  assert.match(rulesText, /match \/absensi\/\{absenId\}/);
+  assert.match(
+    rulesText,
+    /formatWitaDate\(request\.time \+ duration\.value\(8, 'h'\)\)/,
+  );
+  assert.match(rulesText, /incoming\(\)\.waktuDatang == request\.time/);
+  assert.match(rulesText, /data\.role == 'guru'/);
+  assert.match(rulesText, /data\.status == 'active'/);
+  assert.match(rulesText, /match \/absensi\/\{absenId\}[\s\S]*allow update, delete:\s*if false;/);
   assert.match(rulesText, /match \/admins\/\{adminId\}\s*\{\s*allow read, write: if false;/);
 });
 
@@ -248,4 +264,21 @@ test('chunkArray memecah operasi hapus per 500 sesuai batas batch Firestore', ()
   assert.equal(chunks[0].length, 500);
   assert.equal(chunks[1].length, 500);
   assert.equal(chunks[2].length, 1);
+});
+
+test('absensiHelpers menghitung tanggal YYYY-MM-DD dan jam HH.MM zona WITA dengan tepat', () => {
+  // 2026-12-03 15:59:00 UTC == 2026-12-03 23:59:00 WITA
+  const beforeWitaMidnight = new Date('2026-12-03T15:59:00.000Z');
+  assert.equal(formatWitaDateKey(beforeWitaMidnight), '2026-12-03');
+  assert.equal(formatWitaJamMenit(beforeWitaMidnight), '23.59 WITA');
+
+  // 2026-12-03 16:05:00 UTC == 2026-12-04 00:05:00 WITA
+  const afterWitaMidnight = new Date('2026-12-03T16:05:00.000Z');
+  assert.equal(formatWitaDateKey(afterWitaMidnight), '2026-12-04');
+  assert.equal(formatWitaJamMenit(afterWitaMidnight), '00.05 WITA');
+
+  // Format doc ID dan tanggal Indonesia
+  assert.equal(buildAbsenDocId('guru123', '2026-12-03'), 'guru123_2026-12-03');
+  const label = formatWitaTanggalLengkap(new Date('2026-12-03T01:00:00.000Z'));
+  assert.match(label, /Kamis, 3 Desember 2026/);
 });

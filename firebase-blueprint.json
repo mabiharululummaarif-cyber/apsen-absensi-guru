@@ -186,6 +186,46 @@
         }
       },
       "required": ["uid", "createdAt"]
+    },
+    "AbsensiDatang": {
+      "title": "AbsensiDatang",
+      "description": "Catatan absen datang harian guru berdasarkan tanggal WITA dan waktu server Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID Firebase Authentication milik guru.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaLengkap": {
+          "type": "string",
+          "description": "Nama lengkap guru beserta gelar sesuai dokumen users.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Google guru sesuai dokumen users.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "tanggal": {
+          "type": "string",
+          "description": "Tanggal absen format YYYY-MM-DD menurut zona waktu Asia/Makassar (WITA).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "waktuDatang": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu kedatangan guru dari serverTimestamp() Firestore."
+        }
+      },
+      "required": ["uid", "namaLengkap", "email", "tanggal", "waktuDatang"]
     }
   },
   "firestore": {
@@ -200,6 +240,12 @@
         "$ref": "#/entities/StatusHistoryEntry"
       },
       "description": "Menyimpan riwayat audit append-only untuk setiap pendaftaran dan perubahan status akun guru."
+    },
+    "/absensi/{absenId}": {
+      "schema": {
+        "$ref": "#/entities/AbsensiDatang"
+      },
+      "description": "Menyimpan catatan absen datang harian guru dengan ID {uid}_{YYYY-MM-DD}."
     },
     "/admins/{adminId}": {
       "schema": {
