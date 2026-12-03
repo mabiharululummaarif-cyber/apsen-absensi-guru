@@ -429,9 +429,12 @@ service cloud.firestore {
     }
 
     match /absensi/{absenId} {
-      // Pemilik dokumen dapat membaca absen miliknya (termasuk mengecek dokumen hari ini sebelum dibuat)
+      // Hanya guru terverifikasi berstatus active yang dapat membaca absen miliknya sendiri (termasuk cek dokumen hari ini sebelum dibuat)
       allow get: if isVerifiedUser()
         && isValidId(absenId)
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
         && (
           (resource != null && resource.data.uid == request.auth.uid)
           || (
@@ -442,6 +445,9 @@ service cloud.firestore {
         );
 
       allow list: if isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
         && resource.data.uid == request.auth.uid;
 
       // Guru berstatus active dapat mencatat absen datang 1 kali per hari (WITA) dengan waktu server

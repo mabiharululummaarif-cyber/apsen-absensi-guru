@@ -1,0 +1,428 @@
+/// <reference types="node" />
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, before, beforeEach, describe, test } from 'node:test';
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+  type RulesTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { formatWitaDateKey } from '../src/services/absensiHelpers.ts';
+
+const DEMO_PROJECT_ID = 'demo-apsen-rules-test';
+const ADMIN_EMAIL = 'mabiharululummaarif321@gmail.com';
+
+let testEnv: RulesTestEnvironment;
+
+function parseEmulatorHost(): { host: string; port: number } {
+  const raw = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+  const [host, portStr] = raw.split(':');
+  return {
+    host: host || '127.0.0.1',
+    port: Number(portStr) || 8080,
+  };
+}
+
+async function seedUser(
+  uid: string,
+  data: {
+    namaLengkap: string;
+    email: string;
+    role: string;
+    status: string;
+  },
+): Promise<void> {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'users', uid), {
+      uid,
+      namaLengkap: data.namaLengkap,
+      email: data.email,
+      role: data.role,
+      status: data.status,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+  });
+}
+
+async function seedAbsensi(
+  absenId: string,
+  data: {
+    uid: string;
+    namaLengkap: string;
+    email: string;
+    tanggal: string;
+  },
+): Promise<void> {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'absensi', absenId), {
+      uid: data.uid,
+      namaLengkap: data.namaLengkap,
+      email: data.email,
+      tanggal: data.tanggal,
+      waktuDatang: Timestamp.now(),
+    });
+  });
+}
+
+describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
+  before(async () => {
+    const rules = fs.readFileSync(
+      path.resolve(process.cwd(), 'firestore.rules'),
+      'utf8',
+    );
+    const { host, port } = parseEmulatorHost();
+    testEnv = await initializeTestEnvironment({
+      projectId: DEMO_PROJECT_ID,
+      firestore: { rules, host, port },
+    });
+  });
+
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
+  });
+
+  after(async () => {
+    if (testEnv) {
+      await testEnv.cleanup();
+    }
+  });
+
+  test('guru active dapat membaca dokumen absensinya sendiri (get & list)', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const uid = 'guru-active-1';
+    const absenId = `${uid}_${todayWita}`;
+
+    await seedUser(uid, {
+      namaLengkap: 'Ahmad Fauzi, S.Pd.',
+      email: 'ahmad@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedAbsensi(absenId, {
+      uid,
+      namaLengkap: 'Ahmad Fauzi, S.Pd.',
+      email: 'ahmad@example.com',
+      tanggal: todayWita,
+    });
+
+    const db = testEnv
+      .authenticatedContext(uid, {
+        email: 'ahmad@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    const docSnap = await assertSucceeds(getDoc(doc(db, 'absensi', absenId)));
+    assert.equal(docSnap.exists(), true);
+    assert.equal(docSnap.data()?.uid, uid);
+
+    const listSnap = await assertSucceeds(
+      getDocs(query(collection(db, 'absensi'), where('uid', '==', uid))),
+    );
+    assert.equal(listSnap.size, 1);
+  });
+
+  test('guru active dapat memeriksa dokumen absensi hari ini yang belum ada', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const uid = 'guru-active-belum';
+    const ownAbsenId = `${uid}_${todayWita}`;
+    const otherAbsenId = `guru-lain_${todayWita}`;
+
+    await seedUser(uid, {
+      namaLengkap: 'Siti Aminah, M.Pd.',
+      email: 'siti@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    const db = testEnv
+      .authenticatedContext(uid, {
+        email: 'siti@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    const snap = await assertSucceeds(getDoc(doc(db, 'absensi', ownAbsenId)));
+    assert.equal(snap.exists(), false);
+
+    // Tetap ditolak bila mencoba mengecek ID guru lain yang belum ada
+    await assertFails(getDoc(doc(db, 'absensi', otherAbsenId)));
+  });
+
+  test("guru pending, rejected, blocked, dan status lama 'aktif' ditolak membaca maupun membuat absensi", async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const disallowedCases = [
+      { uid: 'guru-pending', email: 'pending@example.com', status: 'pending' },
+      { uid: 'guru-rejected', email: 'rejected@example.com', status: 'rejected' },
+      { uid: 'guru-blocked', email: 'blocked@example.com', status: 'blocked' },
+      { uid: 'guru-aktif-lama', email: 'aktiflama@example.com', status: 'aktif' },
+    ];
+
+    for (const item of disallowedCases) {
+      const absenId = `${item.uid}_${todayWita}`;
+      await seedUser(item.uid, {
+        namaLengkap: `Guru ${item.status}`,
+        email: item.email,
+        role: 'guru',
+        status: item.status,
+      });
+      await seedAbsensi(absenId, {
+        uid: item.uid,
+        namaLengkap: `Guru ${item.status}`,
+        email: item.email,
+        tanggal: todayWita,
+      });
+
+      const db = testEnv
+        .authenticatedContext(item.uid, {
+          email: item.email,
+          email_verified: true,
+        })
+        .firestore();
+
+      await assertFails(getDoc(doc(db, 'absensi', absenId)));
+      await assertFails(
+        getDocs(query(collection(db, 'absensi'), where('uid', '==', item.uid))),
+      );
+      await assertFails(
+        setDoc(doc(db, 'absensi', `${item.uid}_2099-01-01`), {
+          uid: item.uid,
+          namaLengkap: `Guru ${item.status}`,
+          email: item.email,
+          tanggal: '2099-01-01',
+          waktuDatang: serverTimestamp(),
+        }),
+      );
+    }
+  });
+
+  test('admin ditolak membaca dan membuat absensi', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const adminUid = 'admin-utama-1';
+    const guruUid = 'guru-target-1';
+    const guruAbsenId = `${guruUid}_${todayWita}`;
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    await seedUser(guruUid, {
+      namaLengkap: 'Guru Target, S.Pd.',
+      email: 'gurutarget@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedAbsensi(guruAbsenId, {
+      uid: guruUid,
+      namaLengkap: 'Guru Target, S.Pd.',
+      email: 'gurutarget@example.com',
+      tanggal: todayWita,
+    });
+
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertFails(getDoc(doc(adminDb, 'absensi', guruAbsenId)));
+    await assertFails(getDocs(collection(adminDb, 'absensi')));
+    await assertFails(
+      getDocs(
+        query(collection(adminDb, 'absensi'), where('uid', '==', adminUid)),
+      ),
+    );
+    await assertFails(
+      setDoc(doc(adminDb, 'absensi', `${adminUid}_${todayWita}`), {
+        uid: adminUid,
+        namaLengkap: 'Admin Utama',
+        email: ADMIN_EMAIL,
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('guru active tidak dapat membaca absensi guru lain maupun list tanpa filter', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    await seedUser('guru-1', {
+      namaLengkap: 'Guru Satu, S.Pd.',
+      email: 'guru1@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser('guru-2', {
+      namaLengkap: 'Guru Dua, S.Pd.',
+      email: 'guru2@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedAbsensi(`guru-2_${todayWita}`, {
+      uid: 'guru-2',
+      namaLengkap: 'Guru Dua, S.Pd.',
+      email: 'guru2@example.com',
+      tanggal: todayWita,
+    });
+
+    const db = testEnv
+      .authenticatedContext('guru-1', {
+        email: 'guru1@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertFails(getDoc(doc(db, 'absensi', `guru-2_${todayWita}`)));
+    await assertFails(
+      getDocs(query(collection(db, 'absensi'), where('uid', '==', 'guru-2'))),
+    );
+    await assertFails(getDocs(collection(db, 'absensi')));
+  });
+
+  test('guru active dapat membuat absen dengan serverTimestamp & tanggal WITA yang benar, dan ditolak bila memalsukan data', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const yesterdayWita = formatWitaDateKey(Date.now() - 24 * 60 * 60 * 1000);
+    const uid = 'guru-create-1';
+    const absenId = `${uid}_${todayWita}`;
+
+    await seedUser(uid, {
+      namaLengkap: 'Hendra Wijaya, S.Pd.',
+      email: 'hendra@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    const db = testEnv
+      .authenticatedContext(uid, {
+        email: 'hendra@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Tanggal salah ditolak
+    await assertFails(
+      setDoc(doc(db, 'absensi', `${uid}_${yesterdayWita}`), {
+        uid,
+        namaLengkap: 'Hendra Wijaya, S.Pd.',
+        email: 'hendra@example.com',
+        tanggal: yesterdayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+
+    // Jam HP palsu ditolak
+    await assertFails(
+      setDoc(doc(db, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Hendra Wijaya, S.Pd.',
+        email: 'hendra@example.com',
+        tanggal: todayWita,
+        waktuDatang: Timestamp.fromMillis(Date.now() - 60000),
+      }),
+    );
+
+    // Field ekstra ditolak
+    await assertFails(
+      setDoc(doc(db, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Hendra Wijaya, S.Pd.',
+        email: 'hendra@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasi: 'Palsu',
+      }),
+    );
+
+    // Nama palsu ditolak
+    await assertFails(
+      setDoc(doc(db, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Nama Palsu, S.Pd.',
+        email: 'hendra@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+
+    // Absen sah diterima
+    await assertSucceeds(
+      setDoc(doc(db, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Hendra Wijaya, S.Pd.',
+        email: 'hendra@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('guru tidak dapat membuat absen dua kali pada tanggal yang sama dan tidak dapat mengubah atau menghapus absensi', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const uid = 'guru-once-1';
+    const absenId = `${uid}_${todayWita}`;
+
+    await seedUser(uid, {
+      namaLengkap: 'Nurul Hidayah, S.Pd.',
+      email: 'nurul@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    const db = testEnv
+      .authenticatedContext(uid, {
+        email: 'nurul@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertSucceeds(
+      setDoc(doc(db, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Nurul Hidayah, S.Pd.',
+        email: 'nurul@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+
+    // Percobaan kedua di tanggal yang sama (create ulang / overwrite) ditolak
+    await assertFails(
+      setDoc(doc(db, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Nurul Hidayah, S.Pd.',
+        email: 'nurul@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+
+    // Update dan delete ditolak
+    await assertFails(
+      updateDoc(doc(db, 'absensi', absenId), {
+        namaLengkap: 'Nama Diubah',
+      }),
+    );
+    await assertFails(deleteDoc(doc(db, 'absensi', absenId)));
+  });
+});

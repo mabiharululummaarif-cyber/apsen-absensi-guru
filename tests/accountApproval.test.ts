@@ -245,6 +245,18 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /match \/absensi\/\{absenId\}/);
   assert.match(
     rulesText,
+    /allow get:\s*if isVerifiedUser\(\)[\s\S]*exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(request\.auth\.uid\)\)[\s\S]*data\.role == 'guru'[\s\S]*data\.status == 'active'[\s\S]*resource\.data\.uid == request\.auth\.uid/,
+  );
+  assert.match(
+    rulesText,
+    /allow list:\s*if isVerifiedUser\(\)[\s\S]*exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(request\.auth\.uid\)\)[\s\S]*data\.role == 'guru'[\s\S]*data\.status == 'active'[\s\S]*resource\.data\.uid == request\.auth\.uid/,
+  );
+  assert.doesNotMatch(
+    rulesText,
+    /match \/absensi\/\{absenId\}[\s\S]*isPrimaryAdmin\(/,
+  );
+  assert.match(
+    rulesText,
     /formatWitaDate\(request\.time \+ duration\.value\(8, 'h'\)\)/,
   );
   assert.match(rulesText, /incoming\(\)\.waktuDatang == request\.time/);
@@ -252,6 +264,112 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /data\.status == 'active'/);
   assert.match(rulesText, /match \/absensi\/\{absenId\}[\s\S]*allow update, delete:\s*if false;/);
   assert.match(rulesText, /match \/admins\/\{adminId\}\s*\{\s*allow read, write: if false;/);
+});
+
+test('matriks baca /absensi: hanya guru active membaca miliknya; pending, rejected, blocked, dan admin ditolak', () => {
+  const rulesText = fs.readFileSync(
+    path.resolve(process.cwd(), 'firestore.rules'),
+    'utf8',
+  );
+  const absensiMatch = rulesText.match(
+    /match \/absensi\/\{absenId\}[\s\S]*?(?=\n\s*\/\/ Koleksi \/admins)/,
+  );
+  assert.ok(absensiMatch, 'Blok /absensi/{absenId} harus ditemukan');
+  const absensiBlock = absensiMatch[0];
+
+  // Pastikan allow get dan allow list keduanya mewajibkan role == 'guru' dan status == 'active'
+  const getSection = absensiBlock.match(/allow get:[\s\S]*?allow list:/)?.[0] ?? '';
+  const listSection = absensiBlock.match(/allow list:[\s\S]*?allow create:/)?.[0] ?? '';
+  for (const section of [getSection, listSection]) {
+    assert.match(section, /isVerifiedUser\(\)/);
+    assert.match(section, /data\.role == 'guru'/);
+    assert.match(section, /data\.status == 'active'/);
+    assert.match(section, /resource\.data\.uid == request\.auth\.uid/);
+    assert.doesNotMatch(section, /isPrimaryAdmin\(/);
+  }
+
+  // Simulasi matriks evaluasi sesuai kondisi aturan allow get & allow list di atas
+  const evaluateCanReadOwnAbsensi = (params: {
+    emailVerified: boolean;
+    authUid: string;
+    targetDocUid: string;
+    userDoc: { role: string; status: string } | null;
+    docExists: boolean;
+    absenId: string;
+  }): boolean => {
+    if (!params.emailVerified) return false;
+    if (!params.userDoc) return false;
+    if (params.userDoc.role !== 'guru' || params.userDoc.status !== 'active') {
+      return false;
+    }
+    if (params.docExists) {
+      return params.targetDocUid === params.authUid;
+    }
+    return (
+      params.absenId.length === params.authUid.length + 11 &&
+      params.absenId.startsWith(`${params.authUid}_`)
+    );
+  };
+
+  assert.equal(
+    evaluateCanReadOwnAbsensi({
+      emailVerified: true,
+      authUid: 'guru-1',
+      targetDocUid: 'guru-1',
+      userDoc: { role: 'guru', status: 'active' },
+      docExists: true,
+      absenId: 'guru-1_2026-12-03',
+    }),
+    true,
+  );
+  assert.equal(
+    evaluateCanReadOwnAbsensi({
+      emailVerified: true,
+      authUid: 'guru-1',
+      targetDocUid: 'guru-1',
+      userDoc: { role: 'guru', status: 'active' },
+      docExists: false,
+      absenId: 'guru-1_2026-12-03',
+    }),
+    true,
+  );
+
+  for (const deniedStatus of ['pending', 'rejected', 'blocked', 'aktif', 'menunggu', 'nonaktif']) {
+    assert.equal(
+      evaluateCanReadOwnAbsensi({
+        emailVerified: true,
+        authUid: 'guru-1',
+        targetDocUid: 'guru-1',
+        userDoc: { role: 'guru', status: deniedStatus },
+        docExists: true,
+        absenId: 'guru-1_2026-12-03',
+      }),
+      false,
+    );
+  }
+
+  assert.equal(
+    evaluateCanReadOwnAbsensi({
+      emailVerified: true,
+      authUid: 'admin-1',
+      targetDocUid: 'guru-1',
+      userDoc: { role: 'admin', status: 'active' },
+      docExists: true,
+      absenId: 'guru-1_2026-12-03',
+    }),
+    false,
+  );
+  assert.equal(
+    evaluateCanReadOwnAbsensi({
+      emailVerified: true,
+      authUid: 'guru-1',
+      targetDocUid: 'guru-2',
+      userDoc: { role: 'guru', status: 'active' },
+      docExists: true,
+      absenId: 'guru-2_2026-12-03',
+    }),
+    false,
+  );
 });
 
 test('chunkArray memecah operasi hapus per 500 sesuai batas batch Firestore', () => {
