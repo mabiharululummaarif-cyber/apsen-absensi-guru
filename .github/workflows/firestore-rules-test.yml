@@ -1,0 +1,64 @@
+name: Uji Runtime Firestore Security Rules
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'firestore.rules'
+      - 'firebase.json'
+      - 'package.json'
+      - 'tests/**'
+      - 'src/services/absensiHelpers.ts'
+      - '.github/workflows/firestore-rules-test.yml'
+  pull_request:
+    paths:
+      - 'firestore.rules'
+      - 'firebase.json'
+      - 'package.json'
+      - 'tests/**'
+      - 'src/services/absensiHelpers.ts'
+      - '.github/workflows/firestore-rules-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  firestore-rules-test:
+    name: Uji Security Rules (/absensi) di Firebase Emulator
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Ambil kode repositori
+        uses: actions/checkout@v4
+
+      - name: Siapkan Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Siapkan Java 21 LTS untuk Firebase Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache biner Firebase Emulator
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: ${{ runner.os }}-firebase-emulators-v1
+
+      - name: Instal dependensi proyek
+        run: npm install --no-audit --no-fund
+
+      - name: Instal Firebase CLI (lokal runner tanpa akses produksi)
+        run: npm install --global firebase-tools
+
+      - name: Validasi sintaks & aturan keamanan statis firestore.rules
+        run: npx eslint firestore.rules
+
+      - name: Jalankan unit test statis & helper
+        run: npx tsx --test tests/accountApproval.test.ts
+
+      - name: Jalankan uji runtime Security Rules di Firestore Emulator
+        run: npm run test:rules

@@ -7,6 +7,7 @@ import {
 import { db } from '../firebase';
 import {
   buildAbsenDocId,
+  extractAbsenFirebaseError,
   mapAbsenSnapshotData,
   type AbsenDatangRecord,
 } from './absensiHelpers';
@@ -63,22 +64,48 @@ export async function submitAbsenDatang({
 
   const absenId = buildAbsenDocId(uid, tanggal);
   const absenRef = doc(db, 'absensi', absenId);
+  const payload = {
+    uid,
+    namaLengkap: namaLengkap.trim(),
+    email: email.trim(),
+    tanggal,
+    waktuDatang: serverTimestamp(),
+  };
 
-  await withTimeout(
-    setDoc(absenRef, {
-      uid,
-      namaLengkap: namaLengkap.trim(),
-      email: email.trim(),
-      tanggal,
-      waktuDatang: serverTimestamp(),
-    }),
-    ABSEN_REQUEST_TIMEOUT_MS,
-  );
+  try {
+    await withTimeout(setDoc(absenRef, payload), ABSEN_REQUEST_TIMEOUT_MS);
+  } catch (error) {
+    const { code, rawMessage } = extractAbsenFirebaseError(error);
+    console.error('[APSEN][AbsenDatang][write] Gagal menulis dokumen absensi:', {
+      path: `absensi/${absenId}`,
+      code,
+      message: rawMessage,
+      payloadSummary: {
+        uid: payload.uid,
+        namaLengkapLength: payload.namaLengkap.length,
+        hasEmail: Boolean(payload.email),
+        tanggal: payload.tanggal,
+        waktuDatangType: 'serverTimestamp',
+      },
+    });
+    throw error;
+  }
 
-  const serverRecord = await withTimeout(
-    fetchAbsenDatangFromServer(absenId),
-    ABSEN_REQUEST_TIMEOUT_MS,
-  );
+  let serverRecord: AbsenDatangRecord | null = null;
+  try {
+    serverRecord = await withTimeout(
+      fetchAbsenDatangFromServer(absenId),
+      ABSEN_REQUEST_TIMEOUT_MS,
+    );
+  } catch (error) {
+    const { code, rawMessage } = extractAbsenFirebaseError(error);
+    console.error('[APSEN][AbsenDatang][readAfterWrite] Gagal verifikasi server:', {
+      path: `absensi/${absenId}`,
+      code,
+      message: rawMessage,
+    });
+    throw error;
+  }
 
   if (!serverRecord) {
     throw new Error('ABSEN_NOT_FOUND_AFTER_WRITE');

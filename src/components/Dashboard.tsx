@@ -12,15 +12,18 @@ import {
   Mail,
   UserCheck,
 } from 'lucide-react';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import {
   buildAbsenDocId,
+  extractAbsenFirebaseError,
   fetchAbsenDatangFromServer,
+  formatAbsenDiagnosticErrorMessage,
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
   mapAbsenSnapshotData,
   submitAbsenDatang,
+  type AbsenClientDiagnosticsInput,
   type AbsenDatangRecord,
 } from '../services/absensi';
 import { formatFirestoreDateTime, type UserProfile } from '../services/userProfile';
@@ -31,9 +34,6 @@ interface DashboardProps {
   profile: UserProfile;
   onLogout: () => Promise<void>;
 }
-
-const ABSEN_ERROR_MESSAGE =
-  'Absen belum tersimpan. Periksa internet lalu coba lagi.';
 
 export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const [nowDate, setNowDate] = useState(() => new Date());
@@ -50,6 +50,19 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+
+  const getClientDiagnostics = (): AbsenClientDiagnosticsInput => ({
+    authUid: auth.currentUser?.uid ?? null,
+    emailVerified:
+      typeof auth.currentUser?.emailVerified === 'boolean'
+        ? auth.currentUser.emailVerified
+        : null,
+    profileDocId: profile.docId ?? null,
+    profileUid: profile.uid,
+    profileRole: profile.role,
+    profileStatus: profile.status,
+    profileRawStatus: profile.rawStatus,
+  });
 
   // Perbarui tanggal WITA secara otomatis bila halaman tetap terbuka melewati tengah malam
   useEffect(() => {
@@ -97,8 +110,14 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                 }
                 setIsCheckingAbsen(false);
               })
-              .catch(() => {
+              .catch((readErr) => {
                 if (!isMounted) return;
+                const details = extractAbsenFirebaseError(readErr);
+                console.error('[APSEN][AbsenDatang][snapshotVerify]', {
+                  path: `absensi/${absenId}`,
+                  code: details.code,
+                  message: details.rawMessage,
+                });
                 setTodayAbsen(mapped);
                 setIsCheckingAbsen(false);
               });
@@ -108,8 +127,23 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
           setIsCheckingAbsen(false);
         }
       },
-      () => {
+      (snapshotError) => {
         if (!isMounted) return;
+        const details = extractAbsenFirebaseError(snapshotError);
+        const diagnostics = getClientDiagnostics();
+        console.error('[APSEN][AbsenDatang][onSnapshot]', {
+          path: `absensi/${absenId}`,
+          code: details.code,
+          message: details.rawMessage,
+          diagnostics,
+        });
+        setAbsenErrorMessage(
+          formatAbsenDiagnosticErrorMessage(
+            'Pemeriksaan status absen hari ini',
+            snapshotError,
+            diagnostics,
+          ),
+        );
         setIsCheckingAbsen(false);
       },
     );
@@ -118,7 +152,14 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       isMounted = false;
       unsubscribe();
     };
-  }, [absenId, profile.role, profile.status]);
+  }, [
+    absenId,
+    profile.docId,
+    profile.rawStatus,
+    profile.role,
+    profile.status,
+    profile.uid,
+  ]);
 
   const handleAbsenDatang = async () => {
     if (
@@ -146,19 +187,45 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       });
       setTodayAbsen(savedRecord);
       setAbsenSuccessMessage('Absen datang hari ini berhasil dicatat.');
-    } catch {
-      // Cek bila sebenarnya sudah tersimpan di server saat request sebelumnya timeout/ganda
-      try {
-        const existingServerRecord = await fetchAbsenDatangFromServer(absenId);
-        if (existingServerRecord) {
-          setTodayAbsen(existingServerRecord);
-          setAbsenSuccessMessage('Absen datang hari ini sudah tercatat.');
-          return;
+    } catch (error) {
+      const details = extractAbsenFirebaseError(error);
+      const diagnostics = getClientDiagnostics();
+      console.error('[APSEN][AbsenDatang][submit]', {
+        path: `absensi/${absenId}`,
+        code: details.code,
+        message: details.rawMessage,
+        diagnostics,
+      });
+
+      const shouldVerifyOnServer =
+        details.code === 'REQUEST_TIMEOUT' ||
+        details.code === 'unavailable' ||
+        details.code === 'firestore/unavailable' ||
+        details.code === 'deadline-exceeded' ||
+        details.code === 'firestore/deadline-exceeded' ||
+        details.code === 'unknown';
+
+      if (shouldVerifyOnServer) {
+        try {
+          const existingServerRecord = await fetchAbsenDatangFromServer(absenId);
+          if (existingServerRecord) {
+            setTodayAbsen(existingServerRecord);
+            setAbsenSuccessMessage('Absen datang hari ini sudah tercatat.');
+            return;
+          }
+        } catch (verifyError) {
+          const verifyDetails = extractAbsenFirebaseError(verifyError);
+          console.error('[APSEN][AbsenDatang][verifyAfterError]', {
+            path: `absensi/${absenId}`,
+            code: verifyDetails.code,
+            message: verifyDetails.rawMessage,
+          });
         }
-      } catch {
-        // Tetap tampilkan pesan gagal ramah di bawah
       }
-      setAbsenErrorMessage(ABSEN_ERROR_MESSAGE);
+
+      setAbsenErrorMessage(
+        formatAbsenDiagnosticErrorMessage('Absen Datang', error, diagnostics),
+      );
     } finally {
       isSubmittingRef.current = false;
       setIsSubmittingAbsen(false);
@@ -243,9 +310,9 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
             {absenErrorMessage && (
               <p
                 role="alert"
-                className="flex items-center justify-center gap-2 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error"
+                className="flex items-start text-left gap-2 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error break-words"
               >
-                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{absenErrorMessage}</span>
               </p>
             )}

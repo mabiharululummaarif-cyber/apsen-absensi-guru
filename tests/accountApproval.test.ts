@@ -22,6 +22,9 @@ import {
 } from '../src/services/accountStatusHelpers.ts';
 import {
   buildAbsenDocId,
+  collectAbsenRuleMismatchHints,
+  extractAbsenFirebaseError,
+  formatAbsenDiagnosticErrorMessage,
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
@@ -400,3 +403,44 @@ test('absensiHelpers menghitung tanggal YYYY-MM-DD dan jam HH.MM zona WITA denga
   const label = formatWitaTanggalLengkap(new Date('2026-12-03T01:00:00.000Z'));
   assert.match(label, /Kamis, 3 Desember 2026/);
 });
+
+test('absensiHelpers menangkap kode error Firebase asli dan mendeteksi ketidaksesuaian profil vs rules', () => {
+  const firebaseErr = Object.assign(
+    new Error('Missing or insufficient permissions.'),
+    { code: 'permission-denied' },
+  );
+  const extracted = extractAbsenFirebaseError(firebaseErr);
+  assert.equal(extracted.code, 'permission-denied');
+  assert.equal(extracted.rawMessage, 'Missing or insufficient permissions.');
+
+  const hints = collectAbsenRuleMismatchHints({
+    authUid: 'auth-uid-1',
+    emailVerified: true,
+    profileDocId: 'legacy-doc-99',
+    profileUid: 'legacy-uid-99',
+    profileRole: 'guru',
+    profileStatus: 'active',
+    profileRawStatus: 'Aktif',
+  });
+  assert.equal(hints.length, 3);
+  assert.match(hints[0], /ID dokumen profil/);
+  assert.match(hints[1], /Field uid profil/);
+  assert.match(hints[2], /Status asli dokumen/);
+
+  const formatted = formatAbsenDiagnosticErrorMessage(
+    'Absen Datang',
+    firebaseErr,
+    {
+      authUid: 'auth-uid-1',
+      emailVerified: true,
+      profileDocId: 'auth-uid-1',
+      profileUid: 'auth-uid-1',
+      profileRole: 'guru',
+      profileStatus: 'active',
+      profileRawStatus: 'active',
+    },
+  );
+  assert.match(formatted, /Kode: permission-denied/);
+  assert.match(formatted, /Pesan asli: Missing or insufficient permissions\./);
+});
+
