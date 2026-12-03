@@ -341,7 +341,11 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      allow delete: if isPrimaryAdmin()
+        && isValidId(userId)
+        && !isOwner(userId)
+        && (!('uid' in resource.data) || resource.data.uid != request.auth.uid)
+        && resource.data.role == 'guru';
     }
 
     match /statusHistory/{historyId} {
@@ -377,8 +381,11 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.namaLengkap == incoming().targetName
         && getAfter(/databases/$(database)/documents/users/$(incoming().targetUid)).data.email == incoming().targetEmail;
 
-      // Riwayat aktivitas bersifat immutable (tidak dapat diubah atau dihapus)
-      allow update, delete: if false;
+      // Riwayat aktivitas tidak dapat diubah (append-only); hanya admin utama yang dapat menghapus riwayat saat menghapus akun guru
+      allow update: if false;
+      allow delete: if isPrimaryAdmin()
+        && isValidId(historyId)
+        && resource.data.targetUid != request.auth.uid;
     }
 
     // Koleksi /admins dikunci penuh karena penetapan admin utama memakai token Google terverifikasi

@@ -9,9 +9,11 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
+  chunkArray,
   isPrimaryAdminEmail,
   mapUserSnapshotData,
   resolveInitialRoleForUser,
@@ -312,5 +314,67 @@ export async function updateTeacherAccountStatus({
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export interface DeleteTeacherAccountParams {
+  targetUser: UserProfile;
+  adminUid: string;
+}
+
+const FIRESTORE_BATCH_LIMIT = 500;
+
+export async function deleteTeacherAccountAndHistory({
+  targetUser,
+  adminUid,
+}: DeleteTeacherAccountParams): Promise<void> {
+  const targetDocId = targetUser.docId ?? targetUser.uid;
+  if (
+    targetUser.role !== 'guru' ||
+    targetUser.uid === adminUid ||
+    targetDocId === adminUid
+  ) {
+    throw new Error('Penghapusan akun hanya berlaku untuk akun guru.');
+  }
+
+  const userPath = `users/${targetDocId}`;
+  const historyRefMap = new Map<string, DocumentReference>();
+  const targetIdsToMatch = Array.from(
+    new Set([targetDocId, targetUser.uid].filter((id) => Boolean(id))),
+  );
+
+  try {
+    for (const matchedTargetUid of targetIdsToMatch) {
+      const historySnap = await getDocs(
+        query(
+          collection(db, 'statusHistory'),
+          where('targetUid', '==', matchedTargetUid),
+        ),
+      );
+      historySnap.forEach((docSnap) => {
+        historyRefMap.set(docSnap.id, docSnap.ref);
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'statusHistory');
+  }
+
+  const userDocRef = doc(db, 'users', targetDocId);
+  const refsToDelete: DocumentReference[] = [
+    ...historyRefMap.values(),
+    userDocRef,
+  ];
+  const batches = chunkArray(refsToDelete, FIRESTORE_BATCH_LIMIT);
+
+  try {
+    for (const refChunk of batches) {
+      const batch = writeBatch(db);
+      for (const ref of refChunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, userPath);
   }
 }

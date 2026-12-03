@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Trash2,
   UserCheck,
   Users,
   X,
@@ -25,6 +26,7 @@ import {
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   STATUS_REASON_MAX_LENGTH,
+  deleteTeacherAccountAndHistory,
   formatFirestoreDateTime,
   getActionLabel,
   getStatusLabel,
@@ -112,6 +114,11 @@ export default function AdminAccountManagementPage({
   const [historyModalUser, setHistoryModalUser] = useState<UserProfile | null>(
     null,
   );
+  const [deleteDialogUser, setDeleteDialogUser] = useState<UserProfile | null>(
+    null,
+  );
+  const [deleteError, setDeleteError] = useState('');
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -345,6 +352,55 @@ export default function AdminAccountManagementPage({
       setActionReasonError(msg);
     } finally {
       setIsSubmittingAction(false);
+    }
+  };
+
+  const openDeleteDialog = (user: UserProfile) => {
+    setDeleteDialogUser(user);
+    setDeleteError('');
+  };
+
+  const closeDeleteDialog = () => {
+    if (isDeletingUser) return;
+    setDeleteDialogUser(null);
+    setDeleteError('');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteDialogUser || isDeletingUser) return;
+
+    setDeleteError('');
+    setIsDeletingUser(true);
+
+    const target = deleteDialogUser;
+    const displayName =
+      target.namaLengkap || target.email || 'Guru Terdaftar';
+
+    try {
+      await deleteTeacherAccountAndHistory({
+        targetUser: target,
+        adminUid: adminProfile.uid,
+      });
+
+      if (
+        historyModalUser &&
+        (historyModalUser.docId ?? historyModalUser.uid) ===
+          (target.docId ?? target.uid)
+      ) {
+        setHistoryModalUser(null);
+      }
+
+      setDeleteDialogUser(null);
+      setToast({
+        type: 'success',
+        text: `Akun ${displayName} beserta riwayatnya berhasil dihapus permanen dari Apsen.`,
+      });
+    } catch {
+      setDeleteError(
+        'Gagal menghapus akun guru. Periksa koneksi internet Anda dan coba kembali.',
+      );
+    } finally {
+      setIsDeletingUser(false);
     }
   };
 
@@ -777,6 +833,21 @@ export default function AdminAccountManagementPage({
                                   />
                                   <span>Riwayat</span>
                                 </button>
+
+                                {teacher.role === 'guru' &&
+                                  teacher.uid !== adminProfile.uid && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDeleteDialog(teacher)}
+                                      className="h-9 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <Trash2
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Hapus</span>
+                                    </button>
+                                  )}
                               </div>
                             </td>
                           </tr>
@@ -887,6 +958,21 @@ export default function AdminAccountManagementPage({
                             <History className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Riwayat</span>
                           </button>
+
+                          {teacher.role === 'guru' &&
+                            teacher.uid !== adminProfile.uid && (
+                              <button
+                                type="button"
+                                onClick={() => openDeleteDialog(teacher)}
+                                className="col-span-2 h-10 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Trash2
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>Hapus</span>
+                              </button>
+                            )}
                         </div>
                       </article>
                     ))}
@@ -1187,6 +1273,88 @@ export default function AdminAccountManagementPage({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dialog Konfirmasi Hapus Akun Guru */}
+      {deleteDialogUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-dialog-title"
+          className="fixed inset-0 z-50 bg-heading/45 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-bg-surface rounded-[24px] border border-border-card p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-error-bg border border-error-border text-error flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="delete-dialog-title"
+                    className="text-lg font-extrabold text-heading"
+                  >
+                    Hapus Akun Guru
+                  </h2>
+                  <p className="mt-0.5 text-xs font-semibold text-text-muted break-all">
+                    {deleteDialogUser.namaLengkap ||
+                      deleteDialogUser.email ||
+                      'Guru Terdaftar'}{' '}
+                    · {deleteDialogUser.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={closeDeleteDialog}
+                aria-label="Tutup dialog hapus"
+                className="p-1.5 rounded-xl hover:bg-bg-page text-text-muted cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mt-4 rounded-xl border border-error-border bg-error-bg/70 px-3.5 py-3 text-xs sm:text-sm font-semibold text-error leading-relaxed">
+              Akun ini akan dihapus permanen dari Apsen beserta riwayatnya. Guru bisa mendaftar ulang dengan akun Google yang sama.
+            </p>
+
+            {deleteError && (
+              <p
+                role="alert"
+                className="mt-3 flex items-center gap-1.5 rounded-xl border border-error-border bg-error-bg px-3.5 py-2.5 text-xs font-semibold text-error"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{deleteError}</span>
+              </p>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={closeDeleteDialog}
+                className="h-10 px-4 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-sm font-extrabold text-heading cursor-pointer disabled:opacity-60"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={handleConfirmDelete}
+                className="h-10 px-5 rounded-xl bg-error hover:bg-red-800 text-sm font-extrabold text-white inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isDeletingUser && (
+                  <Loader2
+                    className="w-4 h-4 animate-spin motion-safe-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{isDeletingUser ? 'Menghapus...' : 'Ya, Hapus'}</span>
+              </button>
             </div>
           </div>
         </div>

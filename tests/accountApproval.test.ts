@@ -8,14 +8,15 @@ import {
   NAMA_LENGKAP_MAX_LENGTH,
   PRIMARY_ADMIN_EMAIL,
   STATUS_REASON_MAX_LENGTH,
+  chunkArray,
   getActionLabel,
   getStatusLabel,
   isPrimaryAdminEmail,
   mapUserSnapshotData,
-  normalizeAccountStatus,
   resolveInitialRoleForUser,
   resolveInitialStatusForUser,
   resolveNextStatusForAdminAction,
+  normalizeAccountStatus,
   validateNamaLengkap,
   validateRejectionReason,
 } from '../src/services/accountStatusHelpers.ts';
@@ -221,10 +222,30 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
     /incoming\(\)\.status != 'rejected' \|\| incoming\(\)\.statusReason\.size\(\) >= 3/,
   );
 
-  // Atomicity getAfter pada kedua koleksi + statusHistory immutable
+  // Atomicity getAfter pada kedua koleksi + statusHistory tidak bisa di-update + izin delete khusus admin untuk akun guru
   assert.match(rulesText, /hasMatchingAuditLog\(/);
   assert.match(rulesText, /getAfter\(/);
+  assert.match(
+    rulesText,
+    /allow delete:\s*if isPrimaryAdmin\(\)[\s\S]*!isOwner\(userId\)[\s\S]*resource\.data\.role == 'guru'/,
+  );
   assert.match(rulesText, /match \/statusHistory\/\{historyId\}/);
-  assert.match(rulesText, /allow update, delete: if false;/);
+  assert.match(rulesText, /allow update:\s*if false;/);
+  assert.match(
+    rulesText,
+    /allow delete:\s*if isPrimaryAdmin\(\)[\s\S]*resource\.data\.targetUid != request\.auth\.uid/,
+  );
   assert.match(rulesText, /match \/admins\/\{adminId\}\s*\{\s*allow read, write: if false;/);
+});
+
+test('chunkArray memecah operasi hapus per 500 sesuai batas batch Firestore', () => {
+  const small = Array.from({ length: 12 }, (_, idx) => idx);
+  assert.equal(chunkArray(small, 500).length, 1);
+
+  const large = Array.from({ length: 1001 }, (_, idx) => idx);
+  const chunks = chunkArray(large, 500);
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].length, 500);
+  assert.equal(chunks[1].length, 500);
+  assert.equal(chunks[2].length, 1);
 });

@@ -202,6 +202,28 @@ export default function App() {
                     setProfile(null);
                   }
                 },
+                (legacyError) => {
+                  if (isCancelled) return;
+                  const code =
+                    typeof legacyError === 'object' &&
+                    legacyError !== null &&
+                    'code' in legacyError
+                      ? String((legacyError as { code?: unknown }).code)
+                      : '';
+                  if (code === 'permission-denied' || code === 'not-found') {
+                    if (unsubscribeLegacy) {
+                      unsubscribeLegacy();
+                      unsubscribeLegacy = null;
+                    }
+                    setProfile(null);
+                    setIsProfileLoading(false);
+                  } else {
+                    setIsProfileLoading(false);
+                    setProfileError(
+                      'Gagal memuat profil akun dari server. Periksa koneksi internet lalu coba lagi.',
+                    );
+                  }
+                },
               );
             }
           } else {

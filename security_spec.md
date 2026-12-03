@@ -13,12 +13,13 @@
    - Guru berstatus `'blocked'`, `'nonaktif'`, `'pending'`, `'menunggu'`, `'active'`, atau `'aktif'` **tidak dapat** mengubah status ataupun data akunnya sendiri.
 5. **Aksi Admin Utama & Kompatibilitas Data Lama**:
    - Admin utama dapat memproses akun berstatus lama (`'menunggu'`, `'aktif'`, `'nonaktif'`) maupun baru (`'pending'`, `'active'`, `'rejected'`, `'blocked'`) menjadi `'active'`, `'rejected'`, atau `'blocked'`.
-   - Admin tidak dapat mengangkat guru menjadi `'admin'` dan tidak dapat menghapus akun (`allow delete: if false`).
+   - Admin tidak dapat mengangkat guru menjadi `'admin'`.
+   - Admin utama dapat menghapus permanen akun guru (`/users/{userId}` selain milik sendiri dan hanya `role == 'guru'`) beserta riwayat `/statusHistory/{historyId}` guru tersebut (`targetUid != request.auth.uid`). Akun admin tidak dapat dihapus oleh siapa pun melalui rules ini.
    - Penolakan (`status == 'rejected'`) wajib menyertakan `statusReason` dan `history.reason` minimal 3 karakter.
    - Setiap perubahan status oleh admin wajib mencatat `reviewedByUid`, `reviewedByEmail`, `statusUpdatedAt`, `updatedAt`, dan dokumen audit `/statusHistory/{lastHistoryId}` secara atomik.
 6. **Isolasi PII & Riwayat Audit**:
    - Guru terverifikasi hanya dapat membaca (`get`) dan mencari (`list`) dokumen `/users` miliknya sendiri (berdasarkan document ID `uid`, field `uid == request.auth.uid`, atau `email == request.auth.token.email` untuk kompatibilitas dokumen lama); `list` seluruh `/users` tanpa filter pemilik dan seluruh akses baca (`get`, `list`) ke `/statusHistory` hanya diizinkan bagi admin utama terverifikasi.
-   - Koleksi `/statusHistory/{historyId}` bersifat *append-only* (`allow update, delete: if false`), dan setiap `create` di `/statusHistory` wajib terhubung atomik (`getAfter`) dengan pembaruan `lastHistoryId` pada `/users/{targetUid}`.
+   - Koleksi `/statusHistory/{historyId}` tidak dapat diubah (`allow update: if false;`), setiap `create` di `/statusHistory` wajib terhubung atomik (`getAfter`) dengan pembaruan `lastHistoryId` pada `/users/{targetUid}`, dan `delete` di `/statusHistory` hanya diizinkan bagi admin utama terhadap riwayat milik guru (`targetUid != request.auth.uid`).
 7. **Koleksi `/admins/{adminId}`**: Tetap dikunci penuh (`allow read, write: if false`).
 
 ## 2. Skenario Uji Serangan ("Dirty Dozen+")
@@ -34,6 +35,6 @@ Seluruh skenario berikut wajib menghasilkan penolakan (`PERMISSION_DENIED`) oleh
 9. **Reject without mandatory reason**: Admin mencoba mengubah status guru ke `'rejected'` dengan `statusReason: ''` atau `reason` kurang dari 3 karakter.
 10. **Status tamper without audit log**: Admin atau guru rejected mencoba mengubah `status` di `/users/{uid}` tanpa menyertakan dokumen `/statusHistory/{lastHistoryId}` baru dalam batch yang sama.
 11. **Forged audit log without user update**: Pengguna/admin mencoba menulis langsung ke `/statusHistory/{id}` tanpa transaksi atomik pada `/users/{targetUid}`.
-12. **Audit log tampering (update/delete)**: Admin atau guru mencoba mengedit atau menghapus entri `/statusHistory/{id}`.
+12. **Audit log tampering (update / non-admin delete)**: Siapa pun mencoba mengubah (`update`) entri `/statusHistory/{id}`, atau guru non-admin mencoba menghapus `/statusHistory/{id}` atau `/users/{id}` (termasuk akunnya sendiri), atau admin mencoba menghapus dokumen miliknya sendiri.
 13. **Cross-user PII read / list scraping**: Guru membaca `/users/{guruLain}` (`get`), `users` (`list`), atau `statusHistory` (`get`/`list`).
 14. **Email spoofing, unverified token & shadow fields**: Token `email_verified: false`, email tidak cocok token, field liar (`isAdmin: true`), atau timestamp palsu (`updatedAt != request.time`).

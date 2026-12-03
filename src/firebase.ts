@@ -60,30 +60,43 @@ void ensureAuthPersistence();
 const REDIRECT_PENDING_STORAGE_KEY = 'apsen_google_redirect_pending';
 const REDIRECT_PENDING_TTL_MS = 15 * 60 * 1000;
 
-export function shouldUseRedirectAuth(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') {
     return false;
   }
 
-  // Di dalam iframe (misalnya preview), redirect ke accounts.google.com diblokir X-Frame-Options
   try {
-    if (window.self !== window.top) {
-      return false;
-    }
+    return window.self !== window.top;
   } catch {
+    return true;
+  }
+}
+
+// Semua kondisi (Preview, laptop, HP, dan PWA terpasang) memakai signInWithPopup terlebih dahulu
+// agar pemilihan akun Google tidak terjebak kegagalan redirect/storage partitioning di HP/PWA.
+export function shouldUseRedirectAuth(): boolean {
+  return false;
+}
+
+export function shouldFallbackToRedirect(error: unknown): boolean {
+  if (isEmbeddedIframe()) {
     return false;
   }
 
-  const ua = navigator.userAgent || '';
-  const isMobileUA =
-    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
-  const isIpadDesktopUA =
-    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
-  const isStandalonePWA =
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    Boolean((navigator as { standalone?: boolean }).standalone);
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+  ) {
+    const code = (error as { code: string }).code;
+    return (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    );
+  }
 
-  return isMobileUA || isIpadDesktopUA || isStandalonePWA;
+  return false;
 }
 
 export function markRedirectAuthPending(): void {

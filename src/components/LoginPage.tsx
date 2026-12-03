@@ -11,9 +11,9 @@ import {
 import {
   auth,
   consumeRedirectAuthPending,
-  ensureAuthPersistence,
   googleProvider,
   markRedirectAuthPending,
+  shouldFallbackToRedirect,
   shouldUseRedirectAuth,
 } from '../firebase';
 import { BottomEducationScene, SkyBackdrop } from './LoginDecorations';
@@ -45,6 +45,10 @@ export function getGoogleLoginError(error: unknown): LoginErrorInfo {
         };
       case 'auth/popup-closed-by-user':
       case 'auth/cancelled-popup-request':
+        return {
+          message: 'Login dibatalkan. Tekan tombol untuk mencoba lagi.',
+          canRetry: true,
+        };
       case 'auth/redirect-cancelled-by-user':
       case 'auth/user-cancelled':
         return {
@@ -58,6 +62,7 @@ export function getGoogleLoginError(error: unknown): LoginErrorInfo {
           canRetry: true,
         };
       case 'auth/popup-blocked':
+      case 'auth/operation-not-supported-in-this-environment':
         return {
           message:
             'Jendela login Google terblokir oleh browser. Izinkan pop-up pada browser Anda, lalu coba kembali.',
@@ -192,14 +197,13 @@ export default function LoginPage({
     const useRedirect = shouldUseRedirectAuth();
 
     try {
-      await ensureAuthPersistence();
-
       if (useRedirect) {
         markRedirectAuthPending();
         await signInWithRedirect(auth, googleProvider);
         return;
       }
 
+      // Dipanggil langsung dari gestur ketukan pengguna tanpa await sebelumnya agar popup tidak diblokir browser HP
       await signInWithPopup(auth, googleProvider);
       // Perubahan status auth ditangani otomatis oleh onAuthStateChanged di App.tsx
       isSigningInRef.current = false;
@@ -207,7 +211,21 @@ export default function LoginPage({
     } catch (error) {
       if (useRedirect) {
         consumeRedirectAuthPending();
+      } else if (shouldFallbackToRedirect(error)) {
+        try {
+          markRedirectAuthPending();
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectError) {
+          consumeRedirectAuthPending();
+          console.error('Gagal login cadangan redirect Google:', redirectError);
+          setAuthError(getGoogleLoginError(redirectError));
+          isSigningInRef.current = false;
+          setIsChecking(false);
+          return;
+        }
       }
+
       console.error('Gagal login dengan Google:', error);
       setAuthError(getGoogleLoginError(error));
       isSigningInRef.current = false;
