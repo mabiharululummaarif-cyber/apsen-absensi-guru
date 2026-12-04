@@ -36,10 +36,12 @@ export default function TeacherOnboardingPage({
   );
   const [fieldError, setFieldError] = useState('');
   const [submitError, setSubmitError] = useState('');
+  const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false);
 
+  const isSubmittingRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const baseHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -76,26 +78,75 @@ export default function TeacherOnboardingPage({
     return () => vv.removeEventListener('resize', handleViewportResize);
   }, []);
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  useEffect(() => {
+    if (!showConfirmDialog || isSaving) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowConfirmDialog(false);
+        window.setTimeout(() => nameInputRef.current?.focus(), 0);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showConfirmDialog, isSaving]);
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isSaving || isLoggingOut) return;
+    if (
+      showConfirmDialog ||
+      isSubmittingRef.current ||
+      isSaving ||
+      isLoggingOut
+    ) {
+      return;
+    }
 
     const validationMessage = validateNamaLengkap(namaLengkap);
     if (validationMessage) {
       setFieldError(validationMessage);
+      nameInputRef.current?.focus();
       return;
     }
 
     setFieldError('');
     setSubmitError('');
+    nameInputRef.current?.blur();
+    setShowConfirmDialog(true);
+  };
+
+  const handleCancelConfirm = () => {
+    if (isSubmittingRef.current || isSaving) return;
+    setShowConfirmDialog(false);
+    window.setTimeout(() => nameInputRef.current?.focus(), 0);
+  };
+
+  const handleConfirmSubmit = async () => {
+    if (isSubmittingRef.current || isSaving || isLoggingOut) return;
+
+    const trimmedNama = namaLengkap.trim();
+    const validationMessage = validateNamaLengkap(trimmedNama);
+    if (validationMessage) {
+      setShowConfirmDialog(false);
+      setFieldError(validationMessage);
+      window.setTimeout(() => nameInputRef.current?.focus(), 0);
+      return;
+    }
+
+    isSubmittingRef.current = true;
+    setFieldError('');
+    setSubmitError('');
     setIsSaving(true);
 
     try {
-      await createUserProfile(uid, email, namaLengkap, emailVerified);
+      await createUserProfile(uid, email, trimmedNama, emailVerified);
       // Navigasi ke status pending ditangani otomatis oleh onSnapshot di App.tsx
     } catch (error) {
-      const rawMessage = error instanceof Error ? error.message : '';
-      if (rawMessage.includes('PERMISSION_DENIED')) {
+      const rawMessage = error instanceof Error ? error.message.toLowerCase() : '';
+      if (
+        rawMessage.includes('permission_denied') ||
+        rawMessage.includes('permission-denied') ||
+        rawMessage.includes('insufficient permissions')
+      ) {
         setSubmitError(
           'Pendaftaran tidak dapat diproses karena akun sudah terdaftar atau akses ditolak. Coba muat ulang halaman.',
         );
@@ -104,6 +155,8 @@ export default function TeacherOnboardingPage({
           'Gagal mengirim pendaftaran. Periksa koneksi internet lalu coba lagi.',
         );
       }
+      setShowConfirmDialog(false);
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -280,7 +333,7 @@ export default function TeacherOnboardingPage({
                   <Loader2 className="w-5 h-5 animate-spin motion-safe-spin" aria-hidden="true" />
                 )}
                 <span>
-                  {isSaving ? 'Mengirim pendaftaran...' : 'Kirim Pendaftaran'}
+                  {isSaving ? 'Mengirim pendaftaran...' : 'Daftar'}
                 </span>
               </button>
             </div>
@@ -303,6 +356,69 @@ export default function TeacherOnboardingPage({
       <footer className="relative z-0 shrink-0 pb-1 sm:pb-2">
         <BottomEducationScene hidden={isMobileKeyboardOpen} />
       </footer>
+
+      {showConfirmDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="onboarding-confirm-title"
+          onClick={handleCancelConfirm}
+          className="fixed inset-0 z-50 bg-heading/45 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-bg-surface rounded-[24px] border border-border-card p-5 sm:p-6 text-left shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-bg-page border border-border-card text-primary flex items-center justify-center shrink-0">
+                <UserRound className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2
+                  id="onboarding-confirm-title"
+                  className="text-base sm:text-[17px] font-extrabold text-heading leading-snug"
+                >
+                  Apakah nama lengkap dan gelar Anda sudah benar?
+                </h2>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-2xl border border-border-card bg-bg-page/75 px-4 py-3.5">
+              <p className="text-xs font-bold text-text-muted">
+                Nama yang akan didaftarkan
+              </p>
+              <p className="mt-1 text-base sm:text-lg font-extrabold text-heading leading-snug break-words">
+                {namaLengkap.trim()}
+              </p>
+            </div>
+
+            <div className="mt-5 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isSaving || isLoggingOut}
+                onClick={handleCancelConfirm}
+                className="w-full sm:w-auto min-h-[44px] px-4 rounded-xl bg-bg-page hover:bg-border-card/60 border-2 border-border-input text-sm font-extrabold text-heading whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                Periksa Kembali
+              </button>
+              <button
+                type="button"
+                disabled={isSaving || isLoggingOut}
+                onClick={handleConfirmSubmit}
+                className="w-full sm:w-auto min-h-[44px] px-5 rounded-xl bg-primary hover:bg-primary-hover text-sm font-extrabold text-on-primary shadow-[0_3px_0_var(--color-primary-shadow)] active:translate-y-[1px] active:shadow-none inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                {isSaving && (
+                  <Loader2
+                    className="w-4 h-4 animate-spin motion-safe-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{isSaving ? 'Menyimpan...' : 'Ya, Sudah Benar'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

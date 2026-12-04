@@ -584,3 +584,19 @@ test('absensiRecapHelpers mengelola tanggal WITA, mencegah tanggal masa depan, d
   );
 });
 
+test('TeacherOnboardingPage mewajibkan dialog konfirmasi nama sebelum mengirim pendaftaran', () => {
+  const onboardingSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/TeacherOnboardingPage.tsx'),
+    'utf8',
+  );
+
+  assert.match(onboardingSource, /'Daftar'/);
+  assert.match(
+    onboardingSource,
+    /Apakah nama lengkap dan gelar Anda sudah benar\?/,
+  );
+  assert.match(onboardingSource, /Periksa Kembali/);
+  assert.match(onboardingSource, /Ya, Sudah Benar/);
+  assert.match(onboardingSource, /isSubmittingRef\.current/);
+});
+
