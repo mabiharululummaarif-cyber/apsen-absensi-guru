@@ -20,6 +20,7 @@ import {
   resolveInitialStatusForUser,
   resolveNextStatusForAdminAction,
   sanitizeOptionalReason,
+  validateDeletionReason,
   validateNamaLengkap,
   validateRejectionReason,
   type AdminAccountAction,
@@ -347,6 +348,7 @@ export async function updateTeacherAccountStatus({
 export interface DeleteTeacherAccountParams {
   targetUser: UserProfile;
   adminUid: string;
+  reason: string;
 }
 
 const FIRESTORE_BATCH_LIMIT = 500;
@@ -354,14 +356,23 @@ const FIRESTORE_BATCH_LIMIT = 500;
 export async function deleteTeacherAccountAndHistory({
   targetUser,
   adminUid,
+  reason,
 }: DeleteTeacherAccountParams): Promise<void> {
   const targetDocId = targetUser.docId ?? targetUser.uid;
   if (
     targetUser.role !== 'guru' ||
+    targetUser.status !== 'active' ||
     targetUser.uid === adminUid ||
     targetDocId === adminUid
   ) {
-    throw new Error('Penghapusan akun hanya berlaku untuk akun guru.');
+    throw new Error(
+      'Penghapusan akun hanya berlaku untuk akun guru berstatus aktif.',
+    );
+  }
+
+  const reasonError = validateDeletionReason(reason);
+  if (reasonError) {
+    throw new Error(reasonError);
   }
 
   const userPath = `users/${targetDocId}`;

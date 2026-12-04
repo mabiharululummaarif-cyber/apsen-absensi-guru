@@ -242,6 +242,50 @@ export function validateRejectionReason(value: string): string {
   return '';
 }
 
+export function validateDeletionReason(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return 'Alasan penghapusan wajib diisi.';
+  }
+  if (trimmed.length > STATUS_REASON_MAX_LENGTH) {
+    return `Alasan penghapusan maksimal ${STATUS_REASON_MAX_LENGTH} karakter.`;
+  }
+  return '';
+}
+
+export function canDeleteTeacherAccount(
+  teacher: Pick<UserProfile, 'role' | 'status' | 'uid' | 'docId'>,
+  adminUid: string,
+): boolean {
+  return (
+    teacher.role === 'guru' &&
+    teacher.status === 'active' &&
+    teacher.uid !== adminUid &&
+    (teacher.docId ?? teacher.uid) !== adminUid
+  );
+}
+
+export interface AdminCardVisibleActions {
+  canApprove: boolean;
+  canReject: boolean;
+  canReactivate: boolean;
+  canViewHistory: boolean;
+  canDelete: boolean;
+}
+
+export function getVisibleAdminCardActions(
+  teacher: Pick<UserProfile, 'role' | 'status' | 'uid' | 'docId'>,
+  adminUid: string,
+): AdminCardVisibleActions {
+  return {
+    canApprove: teacher.status === 'pending' || teacher.status === 'rejected',
+    canReject: teacher.status === 'pending',
+    canReactivate: teacher.status === 'blocked',
+    canViewHistory: true,
+    canDelete: canDeleteTeacherAccount(teacher, adminUid),
+  };
+}
+
 export function sanitizeOptionalReason(value: string | undefined): string {
   if (!value) return '';
   return value.trim().slice(0, STATUS_REASON_MAX_LENGTH);

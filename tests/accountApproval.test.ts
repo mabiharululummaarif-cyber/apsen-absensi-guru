@@ -8,15 +8,18 @@ import {
   NAMA_LENGKAP_MAX_LENGTH,
   PRIMARY_ADMIN_EMAIL,
   STATUS_REASON_MAX_LENGTH,
+  canDeleteTeacherAccount,
   chunkArray,
   getActionLabel,
   getStatusLabel,
+  getVisibleAdminCardActions,
   isPrimaryAdminEmail,
   mapUserSnapshotData,
   resolveInitialRoleForUser,
   resolveInitialStatusForUser,
   resolveNextStatusForAdminAction,
   normalizeAccountStatus,
+  validateDeletionReason,
   validateNamaLengkap,
   validateRejectionReason,
 } from '../src/services/accountStatusHelpers.ts';
@@ -598,5 +601,126 @@ test('TeacherOnboardingPage mewajibkan dialog konfirmasi nama sebelum mengirim p
   assert.match(onboardingSource, /Periksa Kembali/);
   assert.match(onboardingSource, /Ya, Sudah Benar/);
   assert.match(onboardingSource, /isSubmittingRef\.current/);
+});
+
+test('TeacherStatusPage: pending tidak punya tombol edit nama, tetapi tetap tampilkan info & Periksa Status Terbaru; rejected tampilkan alasan & ajukan ulang', () => {
+  const statusPageSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/TeacherStatusPage.tsx'),
+    'utf8',
+  );
+
+  // Halaman pending tidak menampilkan tombol/form edit nama
+  assert.doesNotMatch(statusPageSource, /Periksa dan Edit Nama/);
+  assert.doesNotMatch(statusPageSource, /updatePendingTeacherName/);
+  assert.doesNotMatch(statusPageSource, /Simpan Nama/);
+
+  // Tetap menampilkan info pendaftaran, status peninjauan, dan tombol Periksa Status Terbaru
+  assert.match(statusPageSource, /Pendaftaran Sedang Ditinjau Admin/);
+  assert.match(statusPageSource, /Nama Lengkap Beserta Gelar/);
+  assert.match(statusPageSource, /Email Google/);
+  assert.match(statusPageSource, /Waktu Pendaftaran/);
+  assert.match(statusPageSource, /Periksa Status Terbaru/);
+
+  // Alur penolakan tetap menampilkan alasan admin dan form pengajuan ulang
+  assert.match(statusPageSource, /Alasan Penolakan Admin/);
+  assert.match(statusPageSource, /profile\.statusReason/);
+  assert.match(statusPageSource, /resubmitRejectedRegistration/);
+  assert.match(statusPageSource, /Ajukan Ulang Pendaftaran/);
+});
+
+test('Kartu admin & dialog hapus: pending hanya Setujui/Tolak/Riwayat, Hapus hanya akun active dengan alasan wajib dan identitas lengkap, Blokir dihapus dari kartu tanpa menghapus fungsi backend', () => {
+  const adminUid = 'admin-utama-uid';
+
+  // Pending: hanya Setujui, Tolak, Riwayat; tidak ada Hapus
+  const pendingActions = getVisibleAdminCardActions(
+    { uid: 'g-pending', docId: 'g-pending', role: 'guru', status: 'pending' },
+    adminUid,
+  );
+  assert.deepEqual(pendingActions, {
+    canApprove: true,
+    canReject: true,
+    canReactivate: false,
+    canViewHistory: true,
+    canDelete: false,
+  });
+
+  // Active: tampilkan Riwayat dan Hapus
+  const activeActions = getVisibleAdminCardActions(
+    { uid: 'g-active', docId: 'g-active', role: 'guru', status: 'active' },
+    adminUid,
+  );
+  assert.deepEqual(activeActions, {
+    canApprove: false,
+    canReject: false,
+    canReactivate: false,
+    canViewHistory: true,
+    canDelete: true,
+  });
+
+  // Rejected & Blocked tidak menampilkan tombol Hapus
+  assert.equal(
+    canDeleteTeacherAccount(
+      { uid: 'g-rejected', docId: 'g-rejected', role: 'guru', status: 'rejected' },
+      adminUid,
+    ),
+    false,
+  );
+  assert.equal(
+    canDeleteTeacherAccount(
+      { uid: 'g-blocked', docId: 'g-blocked', role: 'guru', status: 'blocked' },
+      adminUid,
+    ),
+    false,
+  );
+  // Admin sendiri tidak pernah boleh dihapus
+  assert.equal(
+    canDeleteTeacherAccount(
+      { uid: adminUid, docId: adminUid, role: 'admin', status: 'active' },
+      adminUid,
+    ),
+    false,
+  );
+
+  // Validasi alasan penghapusan wajib tidak boleh kosong
+  assert.ok(validateDeletionReason('') !== '');
+  assert.ok(validateDeletionReason('   \n\t  ') !== '');
+  assert.equal(
+    validateDeletionReason('Guru mutasi ke madrasah lain.'),
+    '',
+  );
+  assert.ok(
+    validateDeletionReason('X'.repeat(STATUS_REASON_MAX_LENGTH + 1)) !== '',
+  );
+
+  const adminPageSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminAccountManagementPage.tsx'),
+    'utf8',
+  );
+  const userProfileSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/userProfile.ts'),
+    'utf8',
+  );
+
+  // Tombol Blokir langsung tidak ada di kartu/tabel akun, tetapi mekanisme status/backend tetap ada
+  assert.doesNotMatch(adminPageSource, /<span>Blokir<\/span>/);
+  assert.doesNotMatch(adminPageSource, /openActionDialog\(teacher,\s*'block'\)/);
+  assert.match(userProfileSource, /resolveNextStatusForAdminAction/);
+  assert.match(userProfileSource, /action === 'block'/);
+
+  // Persetujuan, penolakan, dan riwayat aktivitas tetap ada
+  assert.match(adminPageSource, /openActionDialog\(teacher,\s*'approve'\)/);
+  assert.match(adminPageSource, /openActionDialog\(teacher,\s*'reject'\)/);
+  assert.match(adminPageSource, /setHistoryModalUser\(teacher\)/);
+  assert.match(adminPageSource, /Riwayat Aktivitas/);
+
+  // Dialog hapus menampilkan identitas lengkap (nama + email) dan mewajibkan alasan penghapusan
+  assert.match(adminPageSource, /id="delete-dialog-title"/);
+  assert.match(adminPageSource, /deleteDialogUser\.namaLengkap/);
+  assert.match(adminPageSource, /deleteDialogUser\.email/);
+  assert.match(adminPageSource, /Alasan Penghapusan \(Wajib Diisi\)/);
+  assert.match(adminPageSource, /validateDeletionReason\(deleteReason\)/);
+  assert.match(adminPageSource, /disabled=\{isDeletingUser \|\| !deleteReason\.trim\(\)\}/);
+  assert.match(userProfileSource, /targetUser\.status !== 'active'/);
+  assert.match(userProfileSource, /validateDeletionReason\(reason\)/);
 });
 

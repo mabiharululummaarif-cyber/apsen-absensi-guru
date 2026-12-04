@@ -27,13 +27,16 @@ import {
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   STATUS_REASON_MAX_LENGTH,
+  canDeleteTeacherAccount,
   deleteTeacherAccountAndHistory,
   formatFirestoreDateTime,
   getActionLabel,
   getStatusLabel,
+  getVisibleAdminCardActions,
   mapUserSnapshotData,
   toMillis,
   updateTeacherAccountStatus,
+  validateDeletionReason,
   validateRejectionReason,
   type AdminAccountAction,
   type CanonicalAccountStatus,
@@ -120,6 +123,8 @@ export default function AdminAccountManagementPage({
   const [deleteDialogUser, setDeleteDialogUser] = useState<UserProfile | null>(
     null,
   );
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteReasonError, setDeleteReasonError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [isDeletingUser, setIsDeletingUser] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -359,19 +364,39 @@ export default function AdminAccountManagementPage({
   };
 
   const openDeleteDialog = (user: UserProfile) => {
+    if (!canDeleteTeacherAccount(user, adminProfile.uid)) return;
     setDeleteDialogUser(user);
+    setDeleteReason('');
+    setDeleteReasonError('');
     setDeleteError('');
   };
 
   const closeDeleteDialog = () => {
     if (isDeletingUser) return;
     setDeleteDialogUser(null);
+    setDeleteReason('');
+    setDeleteReasonError('');
     setDeleteError('');
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     if (!deleteDialogUser || isDeletingUser) return;
 
+    if (!canDeleteTeacherAccount(deleteDialogUser, adminProfile.uid)) {
+      setDeleteError(
+        'Penghapusan hanya diperbolehkan untuk akun guru berstatus aktif.',
+      );
+      return;
+    }
+
+    const reasonError = validateDeletionReason(deleteReason);
+    if (reasonError) {
+      setDeleteReasonError(reasonError);
+      return;
+    }
+
+    setDeleteReasonError('');
     setDeleteError('');
     setIsDeletingUser(true);
 
@@ -383,6 +408,7 @@ export default function AdminAccountManagementPage({
       await deleteTeacherAccountAndHistory({
         targetUser: target,
         adminUid: adminProfile.uid,
+        reason: deleteReason.trim(),
       });
 
       if (
@@ -394,13 +420,18 @@ export default function AdminAccountManagementPage({
       }
 
       setDeleteDialogUser(null);
+      setDeleteReason('');
+      setDeleteReasonError('');
       setToast({
         type: 'success',
         text: `Akun ${displayName} beserta riwayatnya berhasil dihapus permanen dari Apsen.`,
       });
-    } catch {
+    } catch (error) {
       setDeleteError(
-        'Gagal menghapus akun guru. Periksa koneksi internet Anda dan coba kembali.',
+        error instanceof Error &&
+          error.message.includes('Alasan penghapusan')
+          ? error.message
+          : 'Gagal menghapus akun guru. Periksa koneksi internet Anda dan coba kembali.',
       );
     } finally {
       setIsDeletingUser(false);
@@ -770,117 +801,104 @@ export default function AdminAccountManagementPage({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border-card/80 text-sm">
-                        {filteredTeachers.map((teacher) => (
-                          <tr
-                            key={teacher.docId ?? teacher.uid}
-                            className="hover:bg-bg-page/55 transition-colors"
-                          >
-                            <td className="py-3.5 pr-4 align-top">
-                              <p className="font-extrabold text-heading">
-                                {teacher.namaLengkap ||
-                                  teacher.email ||
-                                  'Guru Terdaftar'}
-                              </p>
-                              <p className="text-xs font-semibold text-text-muted break-all">
-                                {teacher.email}
-                              </p>
-                              {teacher.statusReason?.trim() &&
-                                (teacher.status === 'rejected' ||
-                                  teacher.status === 'blocked') && (
-                                  <p className="mt-1.5 text-xs font-semibold text-error bg-error-bg/60 border border-error-border/70 rounded-lg px-2.5 py-1 inline-block max-w-md">
-                                    Alasan: {teacher.statusReason}
-                                  </p>
-                                )}
-                            </td>
-                            <td className="py-3.5 px-4 align-top whitespace-nowrap text-xs font-semibold text-text-muted tabular-nums">
-                              {formatFirestoreDateTime(teacher.createdAt)}
-                            </td>
-                            <td className="py-3.5 px-4 align-top">
-                              <StatusTag status={teacher.status} />
-                            </td>
-                            <td className="py-3.5 pl-4 align-top">
-                              <div className="flex items-center justify-end gap-2 flex-wrap">
-                                {(teacher.status === 'pending' ||
-                                  teacher.status === 'rejected') && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openActionDialog(teacher, 'approve')
-                                    }
-                                    className="h-9 px-3 rounded-xl bg-success hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <CheckCircle2
-                                      className="w-3.5 h-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Setujui</span>
-                                  </button>
-                                )}
+                        {filteredTeachers.map((teacher) => {
+                          const actions = getVisibleAdminCardActions(
+                            teacher,
+                            adminProfile.uid,
+                          );
+                          return (
+                            <tr
+                              key={teacher.docId ?? teacher.uid}
+                              className="hover:bg-bg-page/55 transition-colors"
+                            >
+                              <td className="py-3.5 pr-4 align-top">
+                                <p className="font-extrabold text-heading">
+                                  {teacher.namaLengkap ||
+                                    teacher.email ||
+                                    'Guru Terdaftar'}
+                                </p>
+                                <p className="text-xs font-semibold text-text-muted break-all">
+                                  {teacher.email}
+                                </p>
+                                {teacher.statusReason?.trim() &&
+                                  (teacher.status === 'rejected' ||
+                                    teacher.status === 'blocked') && (
+                                    <p className="mt-1.5 text-xs font-semibold text-error bg-error-bg/60 border border-error-border/70 rounded-lg px-2.5 py-1 inline-block max-w-md">
+                                      Alasan: {teacher.statusReason}
+                                    </p>
+                                  )}
+                              </td>
+                              <td className="py-3.5 px-4 align-top whitespace-nowrap text-xs font-semibold text-text-muted tabular-nums">
+                                {formatFirestoreDateTime(teacher.createdAt)}
+                              </td>
+                              <td className="py-3.5 px-4 align-top">
+                                <StatusTag status={teacher.status} />
+                              </td>
+                              <td className="py-3.5 pl-4 align-top">
+                                <div className="flex items-center justify-end gap-2 flex-wrap">
+                                  {actions.canApprove && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openActionDialog(teacher, 'approve')
+                                      }
+                                      className="h-9 px-3 rounded-xl bg-success hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <CheckCircle2
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Setujui</span>
+                                    </button>
+                                  )}
 
-                                {teacher.status === 'pending' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openActionDialog(teacher, 'reject')
-                                    }
-                                    className="h-9 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <XCircle
-                                      className="w-3.5 h-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Tolak</span>
-                                  </button>
-                                )}
+                                  {actions.canReject && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openActionDialog(teacher, 'reject')
+                                      }
+                                      className="h-9 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <XCircle
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Tolak</span>
+                                    </button>
+                                  )}
 
-                                {(teacher.status === 'active' ||
-                                  teacher.status === 'pending' ||
-                                  teacher.status === 'rejected') && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openActionDialog(teacher, 'block')
-                                    }
-                                    className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <Ban
-                                      className="w-3.5 h-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Blokir</span>
-                                  </button>
-                                )}
+                                  {actions.canReactivate && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openActionDialog(teacher, 'reactivate')
+                                      }
+                                      className="h-9 px-3 rounded-xl bg-primary hover:bg-primary-hover text-on-primary text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <RotateCcw
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Aktifkan Kembali</span>
+                                    </button>
+                                  )}
 
-                                {teacher.status === 'blocked' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openActionDialog(teacher, 'reactivate')
-                                    }
-                                    className="h-9 px-3 rounded-xl bg-primary hover:bg-primary-hover text-on-primary text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <RotateCcw
-                                      className="w-3.5 h-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Aktifkan Kembali</span>
-                                  </button>
-                                )}
+                                  {actions.canViewHistory && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setHistoryModalUser(teacher)}
+                                      className="h-9 px-3 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-heading text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <History
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Riwayat</span>
+                                    </button>
+                                  )}
 
-                                <button
-                                  type="button"
-                                  onClick={() => setHistoryModalUser(teacher)}
-                                  className="h-9 px-3 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-heading text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <History
-                                    className="w-3.5 h-3.5"
-                                    aria-hidden="true"
-                                  />
-                                  <span>Riwayat</span>
-                                </button>
-
-                                {teacher.role === 'guru' &&
-                                  teacher.uid !== adminProfile.uid && (
+                                  {actions.canDelete && (
                                     <button
                                       type="button"
                                       onClick={() => openDeleteDialog(teacher)}
@@ -893,123 +911,118 @@ export default function AdminAccountManagementPage({
                                       <span>Hapus</span>
                                     </button>
                                   )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
                   {/* Tampilan Mobile (Kartu Vertikal) */}
                   <div className="md:hidden space-y-3">
-                    {filteredTeachers.map((teacher) => (
-                      <article
-                        key={teacher.docId ?? teacher.uid}
-                        className="rounded-2xl border border-border-card bg-bg-page/45 p-4 space-y-3"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <h2 className="text-[15px] font-extrabold text-heading">
-                              {teacher.namaLengkap ||
-                                teacher.email ||
-                                'Guru Terdaftar'}
-                            </h2>
-                            <p className="text-xs font-semibold text-text-muted break-all">
-                              {teacher.email}
-                            </p>
+                    {filteredTeachers.map((teacher) => {
+                      const actions = getVisibleAdminCardActions(
+                        teacher,
+                        adminProfile.uid,
+                      );
+                      return (
+                        <article
+                          key={teacher.docId ?? teacher.uid}
+                          className="rounded-2xl border border-border-card bg-bg-page/45 p-4 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h2 className="text-[15px] font-extrabold text-heading">
+                                {teacher.namaLengkap ||
+                                  teacher.email ||
+                                  'Guru Terdaftar'}
+                              </h2>
+                              <p className="text-xs font-semibold text-text-muted break-all">
+                                {teacher.email}
+                              </p>
+                            </div>
+                            <StatusTag status={teacher.status} />
                           </div>
-                          <StatusTag status={teacher.status} />
-                        </div>
 
-                        <p className="text-xs font-semibold text-text-muted tabular-nums">
-                          Terdaftar: {formatFirestoreDateTime(teacher.createdAt)}
-                        </p>
+                          <p className="text-xs font-semibold text-text-muted tabular-nums">
+                            Terdaftar: {formatFirestoreDateTime(teacher.createdAt)}
+                          </p>
 
-                        {teacher.statusReason?.trim() &&
-                          (teacher.status === 'rejected' ||
-                            teacher.status === 'blocked') && (
-                            <p className="text-xs font-semibold text-error bg-error-bg border border-error-border rounded-xl px-3 py-2">
-                              Alasan: {teacher.statusReason}
-                            </p>
-                          )}
+                          {teacher.statusReason?.trim() &&
+                            (teacher.status === 'rejected' ||
+                              teacher.status === 'blocked') && (
+                              <p className="text-xs font-semibold text-error bg-error-bg border border-error-border rounded-xl px-3 py-2">
+                                Alasan: {teacher.statusReason}
+                              </p>
+                            )}
 
-                        <div className="grid grid-cols-2 gap-2 pt-1">
-                          {(teacher.status === 'pending' ||
-                            teacher.status === 'rejected') && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openActionDialog(teacher, 'approve')
-                              }
-                              className="h-10 px-3 rounded-xl bg-success hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <CheckCircle2
-                                className="w-3.5 h-3.5"
-                                aria-hidden="true"
-                              />
-                              <span>Setujui</span>
-                            </button>
-                          )}
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            {actions.canApprove && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openActionDialog(teacher, 'approve')
+                                }
+                                className="h-10 px-3 rounded-xl bg-success hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <CheckCircle2
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>Setujui</span>
+                              </button>
+                            )}
 
-                          {teacher.status === 'pending' && (
-                            <button
-                              type="button"
-                              onClick={() => openActionDialog(teacher, 'reject')}
-                              className="h-10 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <XCircle
-                                className="w-3.5 h-3.5"
-                                aria-hidden="true"
-                              />
-                              <span>Tolak</span>
-                            </button>
-                          )}
+                            {actions.canReject && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openActionDialog(teacher, 'reject')
+                                }
+                                className="h-10 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <XCircle
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>Tolak</span>
+                              </button>
+                            )}
 
-                          {(teacher.status === 'active' ||
-                            teacher.status === 'pending' ||
-                            teacher.status === 'rejected') && (
-                            <button
-                              type="button"
-                              onClick={() => openActionDialog(teacher, 'block')}
-                              className="h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Blokir</span>
-                            </button>
-                          )}
+                            {actions.canReactivate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openActionDialog(teacher, 'reactivate')
+                                }
+                                className="h-10 px-3 rounded-xl bg-primary hover:bg-primary-hover text-on-primary text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <RotateCcw
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>Aktifkan Kembali</span>
+                              </button>
+                            )}
 
-                          {teacher.status === 'blocked' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openActionDialog(teacher, 'reactivate')
-                              }
-                              className="h-10 px-3 rounded-xl bg-primary hover:bg-primary-hover text-on-primary text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <RotateCcw
-                                className="w-3.5 h-3.5"
-                                aria-hidden="true"
-                              />
-                              <span>Aktifkan Kembali</span>
-                            </button>
-                          )}
+                            {actions.canViewHistory && (
+                              <button
+                                type="button"
+                                onClick={() => setHistoryModalUser(teacher)}
+                                className="h-10 px-3 rounded-xl bg-bg-surface hover:bg-border-card/50 border border-border-input text-heading text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <History className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Riwayat</span>
+                              </button>
+                            )}
 
-                          <button
-                            type="button"
-                            onClick={() => setHistoryModalUser(teacher)}
-                            className="h-10 px-3 rounded-xl bg-bg-surface hover:bg-border-card/50 border border-border-input text-heading text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <History className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Riwayat</span>
-                          </button>
-
-                          {teacher.role === 'guru' &&
-                            teacher.uid !== adminProfile.uid && (
+                            {actions.canDelete && (
                               <button
                                 type="button"
                                 onClick={() => openDeleteDialog(teacher)}
-                                className="col-span-2 h-10 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                className="h-10 px-3 rounded-xl bg-error-bg hover:bg-red-100 border border-error-border text-error text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                               >
                                 <Trash2
                                   className="w-3.5 h-3.5"
@@ -1018,9 +1031,10 @@ export default function AdminAccountManagementPage({
                                 <span>Hapus</span>
                               </button>
                             )}
-                        </div>
-                      </article>
-                    ))}
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
                 </>
               )}
@@ -1346,11 +1360,8 @@ export default function AdminAccountManagementPage({
                   >
                     Hapus Akun Guru
                   </h2>
-                  <p className="mt-0.5 text-xs font-semibold text-text-muted break-all">
-                    {deleteDialogUser.namaLengkap ||
-                      deleteDialogUser.email ||
-                      'Guru Terdaftar'}{' '}
-                    · {deleteDialogUser.email}
+                  <p className="mt-0.5 text-xs font-semibold text-text-muted">
+                    Konfirmasi penghapusan akun aktif
                   </p>
                 </div>
               </div>
@@ -1365,44 +1376,110 @@ export default function AdminAccountManagementPage({
               </button>
             </div>
 
-            <p className="mt-4 rounded-xl border border-error-border bg-error-bg/70 px-3.5 py-3 text-xs sm:text-sm font-semibold text-error leading-relaxed">
-              Akun ini akan dihapus permanen dari Apsen beserta riwayatnya. Guru bisa mendaftar ulang dengan akun Google yang sama.
-            </p>
+            <dl className="mt-4 rounded-xl border border-border-card bg-bg-page/70 px-3.5 py-3 space-y-1.5 text-xs sm:text-sm">
+              <div>
+                <dt className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+                  Nama Lengkap Guru
+                </dt>
+                <dd className="font-extrabold text-heading break-words">
+                  {deleteDialogUser.namaLengkap || 'Guru Terdaftar'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+                  Email Google
+                </dt>
+                <dd className="font-semibold text-heading break-all">
+                  {deleteDialogUser.email}
+                </dd>
+              </div>
+            </dl>
 
-            {deleteError && (
-              <p
-                role="alert"
-                className="mt-3 flex items-center gap-1.5 rounded-xl border border-error-border bg-error-bg px-3.5 py-2.5 text-xs font-semibold text-error"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{deleteError}</span>
+            <form onSubmit={handleConfirmDelete} noValidate className="mt-4 space-y-4">
+              <p className="rounded-xl border border-error-border bg-error-bg/70 px-3.5 py-3 text-xs sm:text-sm font-semibold text-error leading-relaxed">
+                Akun guru atas nama{' '}
+                <strong className="font-extrabold">
+                  {deleteDialogUser.namaLengkap || 'Guru Terdaftar'}
+                </strong>{' '}
+                ({deleteDialogUser.email}) akan dihapus permanen dari Apsen beserta riwayat statusnya. Guru bisa mendaftar ulang dengan akun Google yang sama.
               </p>
-            )}
 
-            <div className="mt-5 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={isDeletingUser}
-                onClick={closeDeleteDialog}
-                className="h-10 px-4 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-sm font-extrabold text-heading cursor-pointer disabled:opacity-60"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={isDeletingUser}
-                onClick={handleConfirmDelete}
-                className="h-10 px-5 rounded-xl bg-error hover:bg-red-800 text-sm font-extrabold text-white inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                {isDeletingUser && (
-                  <Loader2
-                    className="w-4 h-4 animate-spin motion-safe-spin"
-                    aria-hidden="true"
-                  />
+              <div>
+                <label
+                  htmlFor="admin-delete-reason"
+                  className="block text-sm font-extrabold text-heading mb-1.5"
+                >
+                  Alasan Penghapusan (Wajib Diisi)
+                </label>
+                <textarea
+                  id="admin-delete-reason"
+                  rows={3}
+                  required
+                  maxLength={STATUS_REASON_MAX_LENGTH}
+                  value={deleteReason}
+                  disabled={isDeletingUser}
+                  aria-invalid={Boolean(deleteReasonError)}
+                  aria-describedby={
+                    deleteReasonError ? 'admin-delete-reason-error' : undefined
+                  }
+                  onChange={(e) => {
+                    setDeleteReason(e.target.value);
+                    if (deleteReasonError) setDeleteReasonError('');
+                    if (deleteError) setDeleteError('');
+                  }}
+                  placeholder="Contoh: Guru sudah mutasi atau tidak lagi bertugas di madrasah."
+                  className={`w-full rounded-2xl border-2 px-3.5 py-2.5 text-sm font-semibold text-heading placeholder:text-text-placeholder focus:outline-none ${
+                    deleteReasonError
+                      ? 'border-error focus:border-error'
+                      : 'border-border-input focus:border-primary'
+                  }`}
+                />
+                {deleteReasonError && (
+                  <p
+                    id="admin-delete-reason-error"
+                    role="alert"
+                    className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-error"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{deleteReasonError}</span>
+                  </p>
                 )}
-                <span>{isDeletingUser ? 'Menghapus...' : 'Ya, Hapus'}</span>
-              </button>
-            </div>
+              </div>
+
+              {deleteError && (
+                <p
+                  role="alert"
+                  className="flex items-center gap-1.5 rounded-xl border border-error-border bg-error-bg px-3.5 py-2.5 text-xs font-semibold text-error"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{deleteError}</span>
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isDeletingUser}
+                  onClick={closeDeleteDialog}
+                  className="h-10 px-4 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-sm font-extrabold text-heading cursor-pointer disabled:opacity-60"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDeletingUser || !deleteReason.trim()}
+                  className="h-10 px-5 rounded-xl bg-error hover:bg-red-800 text-sm font-extrabold text-white inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isDeletingUser && (
+                    <Loader2
+                      className="w-4 h-4 animate-spin motion-safe-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{isDeletingUser ? 'Menghapus...' : 'Ya, Hapus'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
