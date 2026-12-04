@@ -141,7 +141,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     assert.equal(listSnap.size, 1);
   });
 
-  test('guru active dapat memeriksa dokumen absensi hari ini yang belum ada', async () => {
+  test('guru active dapat memeriksa dokumen absensi hari ini yang belum ada, dan format ID salah atau belum terverifikasi ditolak', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const uid = 'guru-active-belum';
     const ownAbsenId = `${uid}_${todayWita}`;
@@ -164,11 +164,22 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     const snap = await assertSucceeds(getDoc(doc(db, 'absensi', ownAbsenId)));
     assert.equal(snap.exists(), false);
 
-    // Tetap ditolak bila mencoba mengecek ID guru lain yang belum ada
+    // Format tanggal salah atau ID milik guru lain ditolak
+    await assertFails(getDoc(doc(db, 'absensi', `${uid}_bukan-tgl`)));
+    await assertFails(getDoc(doc(db, 'absensi', `${uid}_2026-12-4`)));
     await assertFails(getDoc(doc(db, 'absensi', otherAbsenId)));
+
+    // Pengguna dengan email belum terverifikasi ditolak
+    const unverifiedDb = testEnv
+      .authenticatedContext(uid, {
+        email: 'siti@example.com',
+        email_verified: false,
+      })
+      .firestore();
+    await assertFails(getDoc(doc(unverifiedDb, 'absensi', ownAbsenId)));
   });
 
-  test("guru pending, rejected, blocked, dan status lama 'aktif' ditolak membaca maupun membuat absensi", async () => {
+  test("guru pending, rejected, blocked, dan status lama 'aktif' ditolak membuat absensi", async () => {
     const todayWita = formatWitaDateKey(new Date());
     const disallowedCases = [
       { uid: 'guru-pending', email: 'pending@example.com', status: 'pending' },
@@ -178,18 +189,11 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     ];
 
     for (const item of disallowedCases) {
-      const absenId = `${item.uid}_${todayWita}`;
       await seedUser(item.uid, {
         namaLengkap: `Guru ${item.status}`,
         email: item.email,
         role: 'guru',
         status: item.status,
-      });
-      await seedAbsensi(absenId, {
-        uid: item.uid,
-        namaLengkap: `Guru ${item.status}`,
-        email: item.email,
-        tanggal: todayWita,
       });
 
       const db = testEnv
@@ -199,23 +203,19 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         })
         .firestore();
 
-      await assertFails(getDoc(doc(db, 'absensi', absenId)));
       await assertFails(
-        getDocs(query(collection(db, 'absensi'), where('uid', '==', item.uid))),
-      );
-      await assertFails(
-        setDoc(doc(db, 'absensi', `${item.uid}_2099-01-01`), {
+        setDoc(doc(db, 'absensi', `${item.uid}_${todayWita}`), {
           uid: item.uid,
           namaLengkap: `Guru ${item.status}`,
           email: item.email,
-          tanggal: '2099-01-01',
+          tanggal: todayWita,
           waktuDatang: serverTimestamp(),
         }),
       );
     }
   });
 
-  test('admin ditolak membaca dan membuat absensi', async () => {
+  test('admin ditolak membaca absensi guru maupun membuat absensi', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const adminUid = 'admin-utama-1';
     const guruUid = 'guru-target-1';
@@ -251,7 +251,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(getDocs(collection(adminDb, 'absensi')));
     await assertFails(
       getDocs(
-        query(collection(adminDb, 'absensi'), where('uid', '==', adminUid)),
+        query(collection(adminDb, 'absensi'), where('uid', '==', guruUid)),
       ),
     );
     await assertFails(

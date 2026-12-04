@@ -10,20 +10,18 @@ import {
   Loader2,
   LogOut,
   Mail,
+  RefreshCw,
   UserCheck,
 } from 'lucide-react';
-import { auth, db } from '../firebase';
+import { db } from '../firebase';
 import {
   buildAbsenDocId,
-  extractAbsenFirebaseError,
   fetchAbsenDatangFromServer,
-  formatAbsenDiagnosticErrorMessage,
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
   mapAbsenSnapshotData,
   submitAbsenDatang,
-  type AbsenClientDiagnosticsInput,
   type AbsenDatangRecord,
 } from '../services/absensi';
 import { formatFirestoreDateTime, type UserProfile } from '../services/userProfile';
@@ -35,6 +33,11 @@ interface DashboardProps {
   onLogout: () => Promise<void>;
 }
 
+const ABSEN_CHECK_ERROR_MESSAGE =
+  'Status absen belum bisa dicek. Periksa internet lalu coba lagi.';
+const ABSEN_SUBMIT_ERROR_MESSAGE =
+  'Absen belum tersimpan. Periksa internet lalu coba lagi.';
+
 export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const [nowDate, setNowDate] = useState(() => new Date());
   const todayDateKey = formatWitaDateKey(nowDate);
@@ -43,6 +46,8 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
   const [todayAbsen, setTodayAbsen] = useState<AbsenDatangRecord | null>(null);
   const [isCheckingAbsen, setIsCheckingAbsen] = useState(true);
+  const [hasAbsenCheckError, setHasAbsenCheckError] = useState(false);
+  const [absenCheckRetryCount, setAbsenCheckRetryCount] = useState(0);
   const [isSubmittingAbsen, setIsSubmittingAbsen] = useState(false);
   const [absenSuccessMessage, setAbsenSuccessMessage] = useState('');
   const [absenErrorMessage, setAbsenErrorMessage] = useState('');
@@ -50,19 +55,6 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
-
-  const getClientDiagnostics = (): AbsenClientDiagnosticsInput => ({
-    authUid: auth.currentUser?.uid ?? null,
-    emailVerified:
-      typeof auth.currentUser?.emailVerified === 'boolean'
-        ? auth.currentUser.emailVerified
-        : null,
-    profileDocId: profile.docId ?? null,
-    profileUid: profile.uid,
-    profileRole: profile.role,
-    profileStatus: profile.status,
-    profileRawStatus: profile.rawStatus,
-  });
 
   // Perbarui tanggal WITA secara otomatis bila halaman tetap terbuka melewati tengah malam
   useEffect(() => {
@@ -72,26 +64,31 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
         setNowDate(current);
         setAbsenSuccessMessage('');
         setAbsenErrorMessage('');
+        setHasAbsenCheckError(false);
       }
     }, 30000);
     return () => window.clearInterval(timer);
   }, [todayDateKey]);
 
-  // Cek status absen datang hari ini dari Firestore secara real-time
+  // Cek status absen datang hari ini secara real-time pada dokumen "{uid}_{tanggal}"
   useEffect(() => {
     if (profile.role !== 'guru' || profile.status !== 'active') {
       setIsCheckingAbsen(false);
+      setHasAbsenCheckError(false);
       return;
     }
 
     let isMounted = true;
     setIsCheckingAbsen(true);
+    setHasAbsenCheckError(false);
     setTodayAbsen(null);
 
     const unsubscribe = onSnapshot(
       doc(db, 'absensi', absenId),
       (snapshot) => {
         if (!isMounted) return;
+        setHasAbsenCheckError(false);
+
         if (snapshot.exists()) {
           const mapped = mapAbsenSnapshotData(
             snapshot.id,
@@ -101,24 +98,21 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
             setTodayAbsen(mapped);
             setIsCheckingAbsen(false);
           } else {
-            // Bila waktuDatang serverTimestamp masih dalam proses sinkronisasi, ambil langsung dari server
             void fetchAbsenDatangFromServer(absenId)
               .then((serverRecord) => {
                 if (!isMounted) return;
                 if (serverRecord) {
                   setTodayAbsen(serverRecord);
+                } else {
+                  setTodayAbsen(mapped);
                 }
+                setHasAbsenCheckError(false);
                 setIsCheckingAbsen(false);
               })
-              .catch((readErr) => {
+              .catch(() => {
                 if (!isMounted) return;
-                const details = extractAbsenFirebaseError(readErr);
-                console.error('[APSEN][AbsenDatang][snapshotVerify]', {
-                  path: `absensi/${absenId}`,
-                  code: details.code,
-                  message: details.rawMessage,
-                });
                 setTodayAbsen(mapped);
+                setHasAbsenCheckError(false);
                 setIsCheckingAbsen(false);
               });
           }
@@ -127,23 +121,9 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
           setIsCheckingAbsen(false);
         }
       },
-      (snapshotError) => {
+      () => {
         if (!isMounted) return;
-        const details = extractAbsenFirebaseError(snapshotError);
-        const diagnostics = getClientDiagnostics();
-        console.error('[APSEN][AbsenDatang][onSnapshot]', {
-          path: `absensi/${absenId}`,
-          code: details.code,
-          message: details.rawMessage,
-          diagnostics,
-        });
-        setAbsenErrorMessage(
-          formatAbsenDiagnosticErrorMessage(
-            'Pemeriksaan status absen hari ini',
-            snapshotError,
-            diagnostics,
-          ),
-        );
+        setHasAbsenCheckError(true);
         setIsCheckingAbsen(false);
       },
     );
@@ -152,20 +132,23 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       isMounted = false;
       unsubscribe();
     };
-  }, [
-    absenId,
-    profile.docId,
-    profile.rawStatus,
-    profile.role,
-    profile.status,
-    profile.uid,
-  ]);
+  }, [absenId, absenCheckRetryCount, profile.role, profile.status]);
+
+  const handleRetryCheckAbsen = () => {
+    if (isCheckingAbsen || isSubmittingAbsen) return;
+    setHasAbsenCheckError(false);
+    setAbsenErrorMessage('');
+    setAbsenSuccessMessage('');
+    setIsCheckingAbsen(true);
+    setAbsenCheckRetryCount((prev) => prev + 1);
+  };
 
   const handleAbsenDatang = async () => {
     if (
       isSubmittingRef.current ||
       isSubmittingAbsen ||
       isCheckingAbsen ||
+      hasAbsenCheckError ||
       todayAbsen ||
       profile.role !== 'guru' ||
       profile.status !== 'active'
@@ -187,45 +170,18 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       });
       setTodayAbsen(savedRecord);
       setAbsenSuccessMessage('Absen datang hari ini berhasil dicatat.');
-    } catch (error) {
-      const details = extractAbsenFirebaseError(error);
-      const diagnostics = getClientDiagnostics();
-      console.error('[APSEN][AbsenDatang][submit]', {
-        path: `absensi/${absenId}`,
-        code: details.code,
-        message: details.rawMessage,
-        diagnostics,
-      });
-
-      const shouldVerifyOnServer =
-        details.code === 'REQUEST_TIMEOUT' ||
-        details.code === 'unavailable' ||
-        details.code === 'firestore/unavailable' ||
-        details.code === 'deadline-exceeded' ||
-        details.code === 'firestore/deadline-exceeded' ||
-        details.code === 'unknown';
-
-      if (shouldVerifyOnServer) {
-        try {
-          const existingServerRecord = await fetchAbsenDatangFromServer(absenId);
-          if (existingServerRecord) {
-            setTodayAbsen(existingServerRecord);
-            setAbsenSuccessMessage('Absen datang hari ini sudah tercatat.');
-            return;
-          }
-        } catch (verifyError) {
-          const verifyDetails = extractAbsenFirebaseError(verifyError);
-          console.error('[APSEN][AbsenDatang][verifyAfterError]', {
-            path: `absensi/${absenId}`,
-            code: verifyDetails.code,
-            message: verifyDetails.rawMessage,
-          });
+    } catch {
+      try {
+        const existingServerRecord = await fetchAbsenDatangFromServer(absenId);
+        if (existingServerRecord) {
+          setTodayAbsen(existingServerRecord);
+          setAbsenSuccessMessage('Absen datang hari ini sudah tercatat.');
+          return;
         }
+      } catch {
+        // Tetap tampilkan pesan ramah tanpa rincian teknis
       }
-
-      setAbsenErrorMessage(
-        formatAbsenDiagnosticErrorMessage('Absen Datang', error, diagnostics),
-      );
+      setAbsenErrorMessage(ABSEN_SUBMIT_ERROR_MESSAGE);
     } finally {
       isSubmittingRef.current = false;
       setIsSubmittingAbsen(false);
@@ -250,7 +206,10 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
     : '';
   const hasClockedInToday = Boolean(todayAbsen);
   const isButtonDisabled =
-    isCheckingAbsen || isSubmittingAbsen || hasClockedInToday;
+    isCheckingAbsen ||
+    hasAbsenCheckError ||
+    isSubmittingAbsen ||
+    hasClockedInToday;
 
   return (
     <main className="relative min-h-dvh w-full bg-bg-page overflow-x-hidden flex flex-col justify-between">
@@ -307,12 +266,36 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
               </p>
             )}
 
-            {absenErrorMessage && (
+            {hasAbsenCheckError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-error-border bg-error-bg px-3.5 py-3 text-sm font-semibold text-error space-y-2.5"
+              >
+                <p className="flex items-start text-left gap-2">
+                  <AlertCircle
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>{ABSEN_CHECK_ERROR_MESSAGE}</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRetryCheckAbsen}
+                  disabled={isCheckingAbsen || isSubmittingAbsen}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-error-border bg-bg-surface px-4 py-1.5 text-xs font-extrabold text-heading hover:bg-bg-page transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Coba lagi</span>
+                </button>
+              </div>
+            )}
+
+            {!hasAbsenCheckError && absenErrorMessage && (
               <p
                 role="alert"
-                className="flex items-start text-left gap-2 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error break-words"
+                className="flex items-center justify-center gap-2 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error"
               >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{absenErrorMessage}</span>
               </p>
             )}

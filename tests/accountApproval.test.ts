@@ -22,9 +22,6 @@ import {
 } from '../src/services/accountStatusHelpers.ts';
 import {
   buildAbsenDocId,
-  collectAbsenRuleMismatchHints,
-  extractAbsenFirebaseError,
-  formatAbsenDiagnosticErrorMessage,
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
@@ -248,11 +245,11 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /match \/absensi\/\{absenId\}/);
   assert.match(
     rulesText,
-    /allow get:\s*if isVerifiedUser\(\)[\s\S]*exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(request\.auth\.uid\)\)[\s\S]*data\.role == 'guru'[\s\S]*data\.status == 'active'[\s\S]*resource\.data\.uid == request\.auth\.uid/,
+    /allow get:\s*if isVerifiedUser\(\)[\s\S]*isValidId\(absenId\)[\s\S]*absenId\.size\(\) == request\.auth\.uid\.size\(\) \+ 11[\s\S]*absenId\[0:request\.auth\.uid\.size\(\) \+ 1\] == request\.auth\.uid \+ '_'[\s\S]*matches\('\^\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}\$'\)/,
   );
   assert.match(
     rulesText,
-    /allow list:\s*if isVerifiedUser\(\)[\s\S]*exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(request\.auth\.uid\)\)[\s\S]*data\.role == 'guru'[\s\S]*data\.status == 'active'[\s\S]*resource\.data\.uid == request\.auth\.uid/,
+    /allow list:\s*if isVerifiedUser\(\)\s*&& resource\.data\.uid == request\.auth\.uid;/,
   );
   assert.doesNotMatch(
     rulesText,
@@ -269,7 +266,7 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /match \/admins\/\{adminId\}\s*\{\s*allow read, write: if false;/);
 });
 
-test('matriks baca /absensi: hanya guru active membaca miliknya; pending, rejected, blocked, dan admin ditolak', () => {
+test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-MM-DD} tanpa resource.data; allow list cek resource.data.uid', () => {
   const rulesText = fs.readFileSync(
     path.resolve(process.cwd(), 'firestore.rules'),
     'utf8',
@@ -280,96 +277,78 @@ test('matriks baca /absensi: hanya guru active membaca miliknya; pending, reject
   assert.ok(absensiMatch, 'Blok /absensi/{absenId} harus ditemukan');
   const absensiBlock = absensiMatch[0];
 
-  // Pastikan allow get dan allow list keduanya mewajibkan role == 'guru' dan status == 'active'
   const getSection = absensiBlock.match(/allow get:[\s\S]*?allow list:/)?.[0] ?? '';
   const listSection = absensiBlock.match(/allow list:[\s\S]*?allow create:/)?.[0] ?? '';
-  for (const section of [getSection, listSection]) {
-    assert.match(section, /isVerifiedUser\(\)/);
-    assert.match(section, /data\.role == 'guru'/);
-    assert.match(section, /data\.status == 'active'/);
-    assert.match(section, /resource\.data\.uid == request\.auth\.uid/);
-    assert.doesNotMatch(section, /isPrimaryAdmin\(/);
-  }
+  const createSection = absensiBlock.match(/allow create:[\s\S]*?allow update, delete:/)?.[0] ?? '';
 
-  // Simulasi matriks evaluasi sesuai kondisi aturan allow get & allow list di atas
-  const evaluateCanReadOwnAbsensi = (params: {
+  // allow get tidak boleh memakai resource.data agar dokumen belum ada tidak error
+  assert.match(getSection, /isVerifiedUser\(\)/);
+  assert.match(getSection, /isValidId\(absenId\)/);
+  assert.doesNotMatch(getSection, /resource/);
+  assert.match(getSection, /\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}/);
+
+  // allow list hanya memeriksa kepemilikan resource.data.uid
+  assert.match(listSection, /isVerifiedUser\(\)/);
+  assert.match(listSection, /resource\.data\.uid == request\.auth\.uid/);
+  assert.doesNotMatch(listSection, /get\(/);
+  assert.doesNotMatch(listSection, /exists\(/);
+
+  // allow create tetap mewajibkan guru active
+  assert.match(createSection, /data\.role == 'guru'/);
+  assert.match(createSection, /data\.status == 'active'/);
+  assert.doesNotMatch(absensiBlock, /isPrimaryAdmin\(/);
+
+  // Simulasi matriks evaluasi allow get (tanpa bergantung pada ada/tidaknya dokumen)
+  const evaluateCanGetAbsensi = (params: {
     emailVerified: boolean;
     authUid: string;
-    targetDocUid: string;
-    userDoc: { role: string; status: string } | null;
-    docExists: boolean;
     absenId: string;
   }): boolean => {
     if (!params.emailVerified) return false;
-    if (!params.userDoc) return false;
-    if (params.userDoc.role !== 'guru' || params.userDoc.status !== 'active') {
-      return false;
-    }
-    if (params.docExists) {
-      return params.targetDocUid === params.authUid;
-    }
-    return (
-      params.absenId.length === params.authUid.length + 11 &&
-      params.absenId.startsWith(`${params.authUid}_`)
-    );
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(params.absenId)) return false;
+    if (params.absenId.length !== params.authUid.length + 11) return false;
+    if (!params.absenId.startsWith(`${params.authUid}_`)) return false;
+    const suffix = params.absenId.slice(params.authUid.length + 1);
+    return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(suffix);
   };
 
   assert.equal(
-    evaluateCanReadOwnAbsensi({
+    evaluateCanGetAbsensi({
       emailVerified: true,
       authUid: 'guru-1',
-      targetDocUid: 'guru-1',
-      userDoc: { role: 'guru', status: 'active' },
-      docExists: true,
-      absenId: 'guru-1_2026-12-03',
+      absenId: 'guru-1_2026-12-04',
     }),
     true,
   );
   assert.equal(
-    evaluateCanReadOwnAbsensi({
-      emailVerified: true,
+    evaluateCanGetAbsensi({
+      emailVerified: false,
       authUid: 'guru-1',
-      targetDocUid: 'guru-1',
-      userDoc: { role: 'guru', status: 'active' },
-      docExists: false,
-      absenId: 'guru-1_2026-12-03',
-    }),
-    true,
-  );
-
-  for (const deniedStatus of ['pending', 'rejected', 'blocked', 'aktif', 'menunggu', 'nonaktif']) {
-    assert.equal(
-      evaluateCanReadOwnAbsensi({
-        emailVerified: true,
-        authUid: 'guru-1',
-        targetDocUid: 'guru-1',
-        userDoc: { role: 'guru', status: deniedStatus },
-        docExists: true,
-        absenId: 'guru-1_2026-12-03',
-      }),
-      false,
-    );
-  }
-
-  assert.equal(
-    evaluateCanReadOwnAbsensi({
-      emailVerified: true,
-      authUid: 'admin-1',
-      targetDocUid: 'guru-1',
-      userDoc: { role: 'admin', status: 'active' },
-      docExists: true,
-      absenId: 'guru-1_2026-12-03',
+      absenId: 'guru-1_2026-12-04',
     }),
     false,
   );
   assert.equal(
-    evaluateCanReadOwnAbsensi({
+    evaluateCanGetAbsensi({
       emailVerified: true,
       authUid: 'guru-1',
-      targetDocUid: 'guru-2',
-      userDoc: { role: 'guru', status: 'active' },
-      docExists: true,
-      absenId: 'guru-2_2026-12-03',
+      absenId: 'guru-2_2026-12-04',
+    }),
+    false,
+  );
+  assert.equal(
+    evaluateCanGetAbsensi({
+      emailVerified: true,
+      authUid: 'guru-1',
+      absenId: 'guru-1_bukan-tgl',
+    }),
+    false,
+  );
+  assert.equal(
+    evaluateCanGetAbsensi({
+      emailVerified: true,
+      authUid: 'guru-1',
+      absenId: 'guru-1_2026-12-4',
     }),
     false,
   );
@@ -402,45 +381,5 @@ test('absensiHelpers menghitung tanggal YYYY-MM-DD dan jam HH.MM zona WITA denga
   assert.equal(buildAbsenDocId('guru123', '2026-12-03'), 'guru123_2026-12-03');
   const label = formatWitaTanggalLengkap(new Date('2026-12-03T01:00:00.000Z'));
   assert.match(label, /Kamis, 3 Desember 2026/);
-});
-
-test('absensiHelpers menangkap kode error Firebase asli dan mendeteksi ketidaksesuaian profil vs rules', () => {
-  const firebaseErr = Object.assign(
-    new Error('Missing or insufficient permissions.'),
-    { code: 'permission-denied' },
-  );
-  const extracted = extractAbsenFirebaseError(firebaseErr);
-  assert.equal(extracted.code, 'permission-denied');
-  assert.equal(extracted.rawMessage, 'Missing or insufficient permissions.');
-
-  const hints = collectAbsenRuleMismatchHints({
-    authUid: 'auth-uid-1',
-    emailVerified: true,
-    profileDocId: 'legacy-doc-99',
-    profileUid: 'legacy-uid-99',
-    profileRole: 'guru',
-    profileStatus: 'active',
-    profileRawStatus: 'Aktif',
-  });
-  assert.equal(hints.length, 3);
-  assert.match(hints[0], /ID dokumen profil/);
-  assert.match(hints[1], /Field uid profil/);
-  assert.match(hints[2], /Status asli dokumen/);
-
-  const formatted = formatAbsenDiagnosticErrorMessage(
-    'Absen Datang',
-    firebaseErr,
-    {
-      authUid: 'auth-uid-1',
-      emailVerified: true,
-      profileDocId: 'auth-uid-1',
-      profileUid: 'auth-uid-1',
-      profileRole: 'guru',
-      profileStatus: 'active',
-      profileRawStatus: 'active',
-    },
-  );
-  assert.match(formatted, /Kode: permission-denied/);
-  assert.match(formatted, /Pesan asli: Missing or insufficient permissions\./);
 });
 
