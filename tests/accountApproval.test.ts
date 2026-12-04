@@ -27,6 +27,12 @@ import {
   formatWitaTanggalLengkap,
   mapAbsenSnapshotData,
 } from '../src/services/absensiHelpers.ts';
+import {
+  buildDailyAbsensiRecap,
+  clampWitaDateKey,
+  formatWitaDateKeyToLongLabel,
+  getYesterdayWitaDateKey,
+} from '../src/services/absensiRecapHelpers.ts';
 
 test('normalizeAccountStatus mendukung status baru, variasi huruf, dan data lama', () => {
   assert.equal(normalizeAccountStatus('pending'), 'pending');
@@ -247,15 +253,15 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /match \/absensi\/\{absenId\}/);
   assert.match(
     rulesText,
+    /match \/absensi\/\{absenId\}[\s\S]*allow get, list:\s*if isPrimaryAdmin\(\);/,
+  );
+  assert.match(
+    rulesText,
     /allow get:\s*if isVerifiedUser\(\)[\s\S]*isValidId\(absenId\)[\s\S]*absenId\.size\(\) == request\.auth\.uid\.size\(\) \+ 11[\s\S]*absenId\[0:request\.auth\.uid\.size\(\) \+ 1\] == request\.auth\.uid \+ '_'[\s\S]*matches\('\^\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}\$'\)/,
   );
   assert.match(
     rulesText,
     /allow list:\s*if isVerifiedUser\(\)\s*&& resource\.data\.uid == request\.auth\.uid;/,
-  );
-  assert.doesNotMatch(
-    rulesText,
-    /match \/absensi\/\{absenId\}[\s\S]*isPrimaryAdmin\(/,
   );
   assert.match(
     rulesText,
@@ -282,18 +288,24 @@ test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-M
   assert.ok(absensiMatch, 'Blok /absensi/{absenId} harus ditemukan');
   const absensiBlock = absensiMatch[0];
 
-  const getSection = absensiBlock.match(/allow get:[\s\S]*?allow list:/)?.[0] ?? '';
-  const listSection = absensiBlock.match(/allow list:[\s\S]*?allow create:/)?.[0] ?? '';
+  const adminReadSection = absensiBlock.match(/allow get, list:[\s\S]*?(?=\n\s*\/\/ Pengguna terverifikasi)/)?.[0] ?? '';
+  const getSection = absensiBlock.match(/allow get:\s*if isVerifiedUser\(\)[\s\S]*?allow list:/)?.[0] ?? '';
+  const listSection = absensiBlock.match(/allow list:\s*if isVerifiedUser\(\)[\s\S]*?allow create:/)?.[0] ?? '';
   const createSection = absensiBlock.match(/allow create:[\s\S]*?allow update:/)?.[0] ?? '';
   const updateSection = absensiBlock.match(/allow update:[\s\S]*?allow delete:/)?.[0] ?? '';
 
-  // allow get tidak boleh memakai resource.data agar dokumen belum ada tidak error
+  // Admin utama hanya mendapat izin baca (get, list), tidak ada izin tulis
+  assert.match(adminReadSection, /allow get, list:\s*if isPrimaryAdmin\(\);/);
+  assert.doesNotMatch(createSection, /isPrimaryAdmin\(/);
+  assert.doesNotMatch(updateSection, /isPrimaryAdmin\(/);
+
+  // allow get guru tidak boleh memakai resource.data agar dokumen belum ada tidak error
   assert.match(getSection, /isVerifiedUser\(\)/);
   assert.match(getSection, /isValidId\(absenId\)/);
   assert.doesNotMatch(getSection, /resource/);
   assert.match(getSection, /\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}/);
 
-  // allow list hanya memeriksa kepemilikan resource.data.uid
+  // allow list guru hanya memeriksa kepemilikan resource.data.uid
   assert.match(listSection, /isVerifiedUser\(\)/);
   assert.match(listSection, /resource\.data\.uid == request\.auth\.uid/);
   assert.doesNotMatch(listSection, /get\(/);
@@ -319,7 +331,6 @@ test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-M
     /incoming\(\)\.keys\(\)\.hasOnly\(\[\s*'uid',\s*'namaLengkap',\s*'email',\s*'tanggal',\s*'waktuDatang',\s*'waktuPulang'\s*\]\)/,
   );
   assert.match(absensiBlock, /allow delete:\s*if false;/);
-  assert.doesNotMatch(absensiBlock, /isPrimaryAdmin\(/);
 
   // Simulasi matriks evaluasi allow get (tanpa bergantung pada ada/tidaknya dokumen)
   const evaluateCanGetAbsensi = (params: {
@@ -424,5 +435,119 @@ test('absensiHelpers menghitung tanggal YYYY-MM-DD, jam HH.MM WITA, dan memetaka
     waktuPulang: afterWitaMidnight,
   });
   assert.equal(formatWitaJamMenit(datangDanPulang.waktuPulang), '00.05 WITA');
+});
+
+test('absensiRecapHelpers mengelola tanggal WITA, mencegah tanggal masa depan, dan menyusun rekap harian secara tepat', () => {
+  // Kemarin WITA lintas bulan & tahun
+  assert.equal(getYesterdayWitaDateKey('2026-03-01'), '2026-02-28');
+  assert.equal(getYesterdayWitaDateKey('2026-01-01'), '2025-12-31');
+
+  // Tolak/clamp tanggal masa depan atau tidak valid
+  assert.equal(clampWitaDateKey('2026-12-10', '2026-12-04'), '2026-12-04');
+  assert.equal(clampWitaDateKey('2026-12-03', '2026-12-04'), '2026-12-03');
+  assert.equal(clampWitaDateKey('2026-02-30', '2026-12-04'), '2026-12-04');
+  assert.match(
+    formatWitaDateKeyToLongLabel('2026-12-04'),
+    /Jumat, 4 Desember 2026/,
+  );
+
+  const teachers = [
+    mapUserSnapshotData('admin-1', {
+      uid: 'admin-1',
+      namaLengkap: 'Admin Utama',
+      email: PRIMARY_ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    }),
+    mapUserSnapshotData('guru-budi', {
+      uid: 'guru-budi',
+      namaLengkap: 'Budi Santoso, S.Pd.',
+      email: 'budi@example.com',
+      role: 'guru',
+      status: 'active',
+    }),
+    mapUserSnapshotData('guru-citra', {
+      uid: 'guru-citra',
+      namaLengkap: 'Citra Dewi, S.Pd.',
+      email: 'citra@example.com',
+      role: 'guru',
+      status: 'active',
+    }),
+    mapUserSnapshotData('guru-andi', {
+      uid: 'guru-andi',
+      namaLengkap: 'Andi Pratama, M.Pd.',
+      email: 'andi@example.com',
+      role: 'guru',
+      status: 'active',
+    }),
+    mapUserSnapshotData('guru-pending', {
+      uid: 'guru-pending',
+      namaLengkap: 'Dina Pending, S.Pd.',
+      email: 'dina@example.com',
+      role: 'guru',
+      status: 'pending',
+    }),
+  ];
+
+  const records = [
+    // Citra datang lebih akhir (07.30 WITA)
+    mapAbsenSnapshotData('guru-citra_2026-12-04', {
+      uid: 'guru-citra',
+      namaLengkap: 'Citra Dewi, S.Pd.',
+      email: 'citra@example.com',
+      tanggal: '2026-12-04',
+      waktuDatang: new Date('2026-12-03T23:30:00.000Z'),
+    }),
+    // Akun guru yang sudah dihapus tetap tampil di Sudah absen datang (07.10 WITA)
+    mapAbsenSnapshotData('guru-terhapus_2026-12-04', {
+      uid: 'guru-terhapus',
+      namaLengkap: 'Eks Guru Terhapus, S.Pd.',
+      email: 'terhapus@example.com',
+      tanggal: '2026-12-04',
+      waktuDatang: new Date('2026-12-03T23:10:00.000Z'),
+    }),
+  ];
+
+  const recap = buildDailyAbsensiRecap({
+    records,
+    teachers,
+    excludeUids: ['admin-1'],
+    searchQuery: '',
+  });
+
+  // 3 guru aktif (admin & pending tidak dihitung); Citra sudah absen -> 1 dari 3, belum absen 2
+  assert.equal(recap.summary.totalActiveTeachers, 3);
+  assert.equal(recap.summary.activeAttendedCount, 1);
+  assert.equal(recap.summary.belumAbsenCount, 2);
+  assert.equal(recap.summary.extraNonActiveCount, 1);
+
+  // Sudah absen diurutkan dari paling awal (07.10 WITA dulu, lalu 07.30 WITA)
+  assert.equal(recap.sudahAbsen.length, 2);
+  assert.equal(recap.sudahAbsen[0].record.namaLengkap, 'Eks Guru Terhapus, S.Pd.');
+  assert.equal(recap.sudahAbsen[0].jamDatangLabel, '07.10 WITA');
+  assert.equal(recap.sudahAbsen[0].isDeletedAccount, true);
+  assert.equal(recap.sudahAbsen[1].record.namaLengkap, 'Citra Dewi, S.Pd.');
+  assert.equal(recap.sudahAbsen[1].jamDatangLabel, '07.30 WITA');
+  assert.equal(recap.sudahAbsen[1].isDeletedAccount, false);
+
+  // Belum absen berisi guru active (Andi & Budi) terurut alfabetis
+  assert.deepEqual(
+    recap.belumAbsen.map((t) => t.namaLengkap),
+    ['Andi Pratama, M.Pd.', 'Budi Santoso, S.Pd.'],
+  );
+
+  // Pencarian nama/email memfilter kedua daftar tanpa mengubah ringkasan total
+  const filtered = buildDailyAbsensiRecap({
+    records,
+    teachers,
+    excludeUids: ['admin-1'],
+    searchQuery: 'budi@example',
+  });
+  assert.equal(filtered.summary.activeAttendedCount, 1);
+  assert.equal(filtered.filteredSudahAbsen.length, 0);
+  assert.deepEqual(
+    filtered.filteredBelumAbsen.map((t) => t.uid),
+    ['guru-budi'],
+  );
 });
 

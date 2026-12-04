@@ -9,6 +9,7 @@ import {
 import {
   AlertCircle,
   Ban,
+  CalendarCheck,
   CheckCircle2,
   Clock,
   History,
@@ -39,6 +40,7 @@ import {
   type StatusHistoryEntry,
   type UserProfile,
 } from '../services/userProfile';
+import AdminAbsensiRecapTab from './AdminAbsensiRecapTab';
 import MadrasahLogo from './MadrasahLogo';
 
 interface AdminAccountManagementPageProps {
@@ -101,6 +103,7 @@ export default function AdminAccountManagementPage({
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
 
+  const [mainTab, setMainTab] = useState<'akun' | 'absensi'>('akun');
   const [activeTab, setActiveTab] = useState<AdminViewTab>('pending');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -498,11 +501,53 @@ export default function AdminAccountManagementPage({
           </div>
         )}
 
-        {/* Ringkasan Metrik Status */}
-        <section
-          aria-label="Ringkasan status akun guru"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+        {/* Menu Utama Admin: Akun Guru & Absensi */}
+        <nav
+          aria-label="Menu utama halaman admin"
+          className="bg-bg-surface rounded-2xl border border-border-card p-1.5 inline-flex items-center gap-1.5"
         >
+          <button
+            type="button"
+            aria-pressed={mainTab === 'akun'}
+            onClick={() => setMainTab('akun')}
+            className={`h-10 px-4 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              mainTab === 'akun'
+                ? 'bg-primary text-on-primary'
+                : 'text-text-muted hover:text-heading hover:bg-bg-page'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Akun Guru</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={mainTab === 'absensi'}
+            onClick={() => setMainTab('absensi')}
+            className={`h-10 px-4 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              mainTab === 'absensi'
+                ? 'bg-primary text-on-primary'
+                : 'text-text-muted hover:text-heading hover:bg-bg-page'
+            }`}
+          >
+            <CalendarCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Absensi</span>
+          </button>
+        </nav>
+
+        {mainTab === 'absensi' ? (
+          <AdminAbsensiRecapTab
+            adminUid={adminProfile.uid}
+            teachers={teachers}
+            isTeachersLoading={isTeachersLoading}
+            hasTeachersError={Boolean(teachersError)}
+          />
+        ) : (
+          <>
+            {/* Ringkasan Metrik Status */}
+            <section
+              aria-label="Ringkasan status akun guru"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+            >
           <button
             type="button"
             onClick={() => setActiveTab('pending')}
@@ -1064,6 +1109,8 @@ export default function AdminAccountManagementPage({
             </div>
           )}
         </section>
+          </>
+        )}
       </main>
 
       {/* Dialog Konfirmasi Aksi Admin */}

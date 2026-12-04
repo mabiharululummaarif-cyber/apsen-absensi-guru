@@ -215,7 +215,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     }
   });
 
-  test('admin ditolak membaca absensi guru maupun membuat absensi', async () => {
+  test('admin utama dapat membaca dan merekap absensi guru, tetapi tetap ditolak menulis/mengubah/menghapus absensi', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const adminUid = 'admin-utama-1';
     const guruUid = 'guru-target-1';
@@ -247,13 +247,19 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       })
       .firestore();
 
-    await assertFails(getDoc(doc(adminDb, 'absensi', guruAbsenId)));
-    await assertFails(getDocs(collection(adminDb, 'absensi')));
-    await assertFails(
+    const docSnap = await assertSucceeds(getDoc(doc(adminDb, 'absensi', guruAbsenId)));
+    assert.equal(docSnap.exists(), true);
+
+    const listAllSnap = await assertSucceeds(getDocs(collection(adminDb, 'absensi')));
+    assert.equal(listAllSnap.size, 1);
+
+    const recapSnap = await assertSucceeds(
       getDocs(
-        query(collection(adminDb, 'absensi'), where('uid', '==', guruUid)),
+        query(collection(adminDb, 'absensi'), where('tanggal', '==', todayWita)),
       ),
     );
+    assert.equal(recapSnap.size, 1);
+
     await assertFails(
       setDoc(doc(adminDb, 'absensi', `${adminUid}_${todayWita}`), {
         uid: adminUid,
@@ -263,6 +269,12 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         waktuDatang: serverTimestamp(),
       }),
     );
+    await assertFails(
+      updateDoc(doc(adminDb, 'absensi', guruAbsenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+    await assertFails(deleteDoc(doc(adminDb, 'absensi', guruAbsenId)));
   });
 
   test('guru active tidak dapat membaca absensi guru lain maupun list tanpa filter', async () => {

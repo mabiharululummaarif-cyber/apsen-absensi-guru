@@ -25,8 +25,8 @@
    - Wajib terautentikasi dengan `email_verified == true`.
    - `create` hanya diizinkan bila dokumen `users/{request.auth.uid}` ada dan memiliki `role == 'guru'` serta `status == 'active'` persis.
    - ID dokumen wajib `{uid}_{tanggal}`, `uid == request.auth.uid`, `tanggal` cocok dengan tanggal WITA (`request.time + 8 jam`), `waktuDatang == request.time`, `namaLengkap` & `email` cocok dengan dokumen `users/{uid}`, dan hanya memuat 5 field (`uid`, `namaLengkap`, `email`, `tanggal`, `waktuDatang`).
-   - `get` diizinkan bagi pengguna terverifikasi (`email_verified == true`) hanya jika `absenId` valid dan cocok dengan pola `{request.auth.uid}_{YYYY-MM-DD}` tanpa membaca `resource.data`, sehingga pengecekan dokumen absensi hari ini yang belum ada tetap berjalan tanpa error.
-   - `list` diizinkan bagi pengguna terverifikasi (`email_verified == true`) hanya untuk dokumen milik sendiri (`resource.data.uid == request.auth.uid`).
+   - `get` diizinkan bagi admin utama terverifikasi (`isPrimaryAdmin()`), atau bagi pengguna terverifikasi (`email_verified == true`) hanya jika `absenId` valid dan cocok dengan pola `{request.auth.uid}_{YYYY-MM-DD}` tanpa membaca `resource.data`, sehingga pengecekan dokumen absensi hari ini yang belum ada tetap berjalan tanpa error.
+   - `list` diizinkan bagi admin utama terverifikasi (`isPrimaryAdmin()`) untuk rekap harian (`where('tanggal', '==', ...)`), atau bagi pengguna terverifikasi (`email_verified == true`) hanya untuk dokumen milik sendiri (`resource.data.uid == request.auth.uid`).
    - `update` hanya diizinkan sekali untuk mencatat **Absen Pulang** (`waktuPulang`) bila seluruh syarat berikut terpenuhi:
      - pengguna terverifikasi (`email_verified == true`), `absenId` valid berawalan `request.auth.uid + '_'`, dan `existing().uid == request.auth.uid`;
      - dokumen `users/{request.auth.uid}` ada dengan `role == 'guru'` dan `status == 'active'` persis;

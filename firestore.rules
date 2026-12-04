@@ -429,6 +429,9 @@ service cloud.firestore {
     }
 
     match /absensi/{absenId} {
+      // Admin utama dapat membaca (get & list) seluruh dokumen absensi untuk rekap harian
+      allow get, list: if isPrimaryAdmin();
+
       // Pengguna terverifikasi hanya dapat membaca dokumen absensi dengan ID {uid}_{YYYY-MM-DD} miliknya (tanpa resource.data agar dokumen yang belum ada tidak error)
       allow get: if isVerifiedUser()
         && isValidId(absenId)
