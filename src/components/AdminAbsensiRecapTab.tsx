@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar,
   CalendarCheck,
+  CheckCircle2,
   Clock,
   Loader2,
   RefreshCw,
@@ -110,6 +112,8 @@ export default function AdminAbsensiRecapTab({
     };
   }, [selectedDate, retryCount]);
 
+  const isSelectedDateToday = selectedDate === todayWita;
+
   const recap = useMemo(
     () =>
       buildDailyAbsensiRecap({
@@ -117,8 +121,9 @@ export default function AdminAbsensiRecapTab({
         teachers,
         excludeUids: [adminUid],
         searchQuery,
+        isToday: isSelectedDateToday,
       }),
-    [absensiRecords, teachers, adminUid, searchQuery],
+    [absensiRecords, teachers, adminUid, searchQuery, isSelectedDateToday],
   );
 
   const selectedDateLabel = useMemo(
@@ -204,42 +209,53 @@ export default function AdminAbsensiRecapTab({
         </div>
 
         {/* Ringkasan & Kolom Pencarian */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t border-border-card/80">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 flex-1">
-            <div className="rounded-xl border border-emerald-200 bg-mint/45 px-3.5 py-2.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <UserCheck
-                  className="w-4 h-4 text-on-mint shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="text-xs sm:text-sm font-extrabold text-on-mint">
-                  Sudah absen:{' '}
-                  <span className="tabular-nums">
-                    {isLoading ? '—' : recap.summary.activeAttendedCount} dari{' '}
-                    {isLoading ? '—' : recap.summary.totalActiveTeachers}
-                  </span>{' '}
-                  guru aktif
-                </span>
-              </div>
+        <div className="space-y-3 pt-2 border-t border-border-card/80">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="rounded-xl border border-emerald-200 bg-mint/45 px-3.5 py-2.5 flex items-center gap-2 min-w-0">
+              <UserCheck
+                className="w-4 h-4 text-on-mint shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-xs sm:text-sm font-extrabold text-on-mint">
+                Sudah absen:{' '}
+                <span className="tabular-nums">
+                  {isLoading ? '—' : recap.summary.activeAttendedCount} dari{' '}
+                  {isLoading ? '—' : recap.summary.totalActiveTeachers}
+                </span>{' '}
+                guru aktif
+              </span>
             </div>
 
-            <div className="rounded-xl border border-border-card bg-bg-page/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <UserX
-                  className="w-4 h-4 text-text-muted shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="text-xs sm:text-sm font-extrabold text-heading">
-                  Belum absen:{' '}
-                  <span className="tabular-nums">
-                    {isLoading ? '—' : recap.summary.belumAbsenCount}
-                  </span>
+            <div className="rounded-xl border border-border-card bg-bg-page/70 px-3.5 py-2.5 flex items-center gap-2 min-w-0">
+              <UserX
+                className="w-4 h-4 text-text-muted shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-xs sm:text-sm font-extrabold text-heading">
+                Belum absen:{' '}
+                <span className="tabular-nums">
+                  {isLoading ? '—' : recap.summary.belumAbsenCount}
                 </span>
-              </div>
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-border-card bg-bg-page/70 px-3.5 py-2.5 flex items-center gap-2 min-w-0">
+              <CheckCircle2
+                className="w-4 h-4 text-primary shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-xs sm:text-sm font-extrabold text-heading">
+                Sudah pulang:{' '}
+                <span className="tabular-nums">
+                  {isLoading ? '—' : recap.summary.sudahPulangCount} dari{' '}
+                  {isLoading ? '—' : recap.summary.totalRecordedCount}
+                </span>{' '}
+                yang sudah absen datang
+              </span>
             </div>
           </div>
 
-          <div className="relative w-full md:w-72 shrink-0">
+          <div className="relative w-full md:w-80">
             <Search
               className="w-4 h-4 text-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -360,7 +376,8 @@ export default function AdminAbsensiRecapTab({
                       <tr className="border-b border-border-card text-xs font-extrabold uppercase tracking-wider text-text-muted">
                         <th className="py-2.5 pr-4">Nama Lengkap</th>
                         <th className="py-2.5 px-4">Email</th>
-                        <th className="py-2.5 pl-4 text-right">Jam Datang</th>
+                        <th className="py-2.5 px-4 text-right">Jam Datang</th>
+                        <th className="py-2.5 pl-4 text-right">Pulang</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border-card/80 text-sm">
@@ -368,6 +385,8 @@ export default function AdminAbsensiRecapTab({
                         ({
                           record,
                           jamDatangLabel,
+                          jamPulangLabel,
+                          pulangStatus,
                           isDeletedAccount,
                           isInactiveAccount,
                         }) => (
@@ -393,8 +412,28 @@ export default function AdminAbsensiRecapTab({
                             <td className="py-3 px-4 text-xs sm:text-sm font-semibold text-text-muted break-all">
                               {record.email}
                             </td>
-                            <td className="py-3 pl-4 text-right font-extrabold text-on-mint tabular-nums whitespace-nowrap">
+                            <td className="py-3 px-4 text-right font-extrabold text-on-mint tabular-nums whitespace-nowrap">
                               {jamDatangLabel}
+                            </td>
+                            <td className="py-3 pl-4 text-right whitespace-nowrap">
+                              {pulangStatus === 'clocked_out' ? (
+                                <span className="font-extrabold text-heading tabular-nums">
+                                  {jamPulangLabel}
+                                </span>
+                              ) : pulangStatus === 'pending_today' ? (
+                                <span className="inline-flex items-center justify-end gap-1.5 text-xs sm:text-sm font-semibold text-slate-500">
+                                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>Belum pulang</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center justify-end gap-1.5 text-xs sm:text-sm font-bold text-amber-800">
+                                  <AlertTriangle
+                                    className="w-3.5 h-3.5 shrink-0 text-amber-700"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Tidak absen pulang</span>
+                                </span>
+                              )}
                             </td>
                           </tr>
                         ),
@@ -409,34 +448,67 @@ export default function AdminAbsensiRecapTab({
                     ({
                       record,
                       jamDatangLabel,
+                      jamPulangLabel,
+                      pulangStatus,
                       isDeletedAccount,
                       isInactiveAccount,
                     }) => (
                       <article
                         key={record.id}
-                        className="rounded-xl border border-border-card bg-bg-page/50 p-3.5 space-y-1.5"
+                        className="rounded-xl border border-border-card bg-bg-page/50 p-3.5 space-y-2"
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        <div>
                           <h4 className="text-sm font-extrabold text-heading leading-snug">
                             {record.namaLengkap ||
                               record.email ||
                               'Guru Terdaftar'}
                           </h4>
-                          <span className="text-xs font-extrabold text-on-mint tabular-nums whitespace-nowrap shrink-0">
-                            {jamDatangLabel}
-                          </span>
+                          <p className="text-xs font-semibold text-text-muted break-all">
+                            {record.email}
+                            {(isDeletedAccount || isInactiveAccount) && (
+                              <span>
+                                {' · '}
+                                {isDeletedAccount
+                                  ? 'Akun dihapus'
+                                  : 'Akun nonaktif'}
+                              </span>
+                            )}
+                          </p>
                         </div>
-                        <p className="text-xs font-semibold text-text-muted break-all">
-                          {record.email}
-                          {(isDeletedAccount || isInactiveAccount) && (
-                            <span>
-                              {' · '}
-                              {isDeletedAccount
-                                ? 'Akun dihapus'
-                                : 'Akun nonaktif'}
+
+                        <div className="pt-2 border-t border-border-card/70 grid grid-cols-2 gap-2 text-xs">
+                          <div>
+                            <span className="block font-bold text-text-muted">
+                              Datang
                             </span>
-                          )}
-                        </p>
+                            <span className="font-extrabold text-on-mint tabular-nums">
+                              {jamDatangLabel}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block font-bold text-text-muted">
+                              Pulang
+                            </span>
+                            {pulangStatus === 'clocked_out' ? (
+                              <span className="font-extrabold text-heading tabular-nums">
+                                {jamPulangLabel}
+                              </span>
+                            ) : pulangStatus === 'pending_today' ? (
+                              <span className="inline-flex items-center gap-1 font-semibold text-slate-500">
+                                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Belum pulang</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 font-bold text-amber-800">
+                                <AlertTriangle
+                                  className="w-3.5 h-3.5 shrink-0 text-amber-700"
+                                  aria-hidden="true"
+                                />
+                                <span>Tidak absen pulang</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </article>
                     ),
                   )}

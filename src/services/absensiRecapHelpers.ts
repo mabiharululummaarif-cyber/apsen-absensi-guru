@@ -8,9 +8,16 @@ import { toMillis, type UserProfile } from './accountStatusHelpers';
 
 export const ABSENSI_RECAP_QUERY_LIMIT = 500;
 
+export type AbsenPulangRecapStatus =
+  | 'clocked_out'
+  | 'pending_today'
+  | 'missed_past';
+
 export interface SudahAbsenRecapItem {
   record: AbsenDatangRecord;
   jamDatangLabel: string;
+  jamPulangLabel: string;
+  pulangStatus: AbsenPulangRecapStatus;
   isDeletedAccount: boolean;
   isInactiveAccount: boolean;
 }
@@ -20,6 +27,7 @@ export interface DailyAbsensiRecapSummary {
   activeAttendedCount: number;
   belumAbsenCount: number;
   totalRecordedCount: number;
+  sudahPulangCount: number;
   extraNonActiveCount: number;
 }
 
@@ -90,8 +98,10 @@ export function buildDailyAbsensiRecap(params: {
   teachers: UserProfile[];
   excludeUids?: string[];
   searchQuery?: string;
+  isToday?: boolean;
 }): DailyAbsensiRecapResult {
   const excludeSet = new Set(params.excludeUids ?? []);
+  const isToday = params.isToday ?? true;
 
   const teachersByUid = new Map<string, UserProfile>();
   const activeTeachers: UserProfile[] = [];
@@ -142,11 +152,26 @@ export function buildDailyAbsensiRecap(params: {
   const activeUidSet = new Set(activeTeachers.map((t) => t.uid));
   const attendedUidSet = new Set(sortedRecords.map((r) => r.uid));
 
+  let sudahPulangCount = 0;
+
   const sudahAbsen: SudahAbsenRecapItem[] = sortedRecords.map((record) => {
     const teacherProfile = teachersByUid.get(record.uid);
+    const jamPulangLabel = formatWitaJamMenit(record.waktuPulang);
+    const pulangStatus: AbsenPulangRecapStatus = jamPulangLabel
+      ? 'clocked_out'
+      : isToday
+        ? 'pending_today'
+        : 'missed_past';
+
+    if (pulangStatus === 'clocked_out') {
+      sudahPulangCount += 1;
+    }
+
     return {
       record,
       jamDatangLabel: formatWitaJamMenit(record.waktuDatang) || '—',
+      jamPulangLabel,
+      pulangStatus,
       isDeletedAccount: !teacherProfile,
       isInactiveAccount:
         Boolean(teacherProfile) && teacherProfile?.status !== 'active',
@@ -186,6 +211,7 @@ export function buildDailyAbsensiRecap(params: {
       activeAttendedCount,
       belumAbsenCount: belumAbsen.length,
       totalRecordedCount: sudahAbsen.length,
+      sudahPulangCount,
       extraNonActiveCount,
     },
     sudahAbsen,

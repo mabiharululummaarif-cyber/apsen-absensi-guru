@@ -490,7 +490,7 @@ test('absensiRecapHelpers mengelola tanggal WITA, mencegah tanggal masa depan, d
   ];
 
   const records = [
-    // Citra datang lebih akhir (07.30 WITA)
+    // Citra datang lebih akhir (07.30 WITA) dan belum absen pulang
     mapAbsenSnapshotData('guru-citra_2026-12-04', {
       uid: 'guru-citra',
       namaLengkap: 'Citra Dewi, S.Pd.',
@@ -498,41 +498,66 @@ test('absensiRecapHelpers mengelola tanggal WITA, mencegah tanggal masa depan, d
       tanggal: '2026-12-04',
       waktuDatang: new Date('2026-12-03T23:30:00.000Z'),
     }),
-    // Akun guru yang sudah dihapus tetap tampil di Sudah absen datang (07.10 WITA)
+    // Akun guru yang sudah dihapus tetap tampil di Sudah absen datang (07.10 WITA) & sudah pulang 14.20 WITA
     mapAbsenSnapshotData('guru-terhapus_2026-12-04', {
       uid: 'guru-terhapus',
       namaLengkap: 'Eks Guru Terhapus, S.Pd.',
       email: 'terhapus@example.com',
       tanggal: '2026-12-04',
       waktuDatang: new Date('2026-12-03T23:10:00.000Z'),
+      waktuPulang: new Date('2026-12-04T06:20:00.000Z'),
     }),
   ];
 
-  const recap = buildDailyAbsensiRecap({
+  // Mode HARI INI: yang belum absen pulang berstatus pending_today ("Belum pulang")
+  const recapToday = buildDailyAbsensiRecap({
     records,
     teachers,
     excludeUids: ['admin-1'],
     searchQuery: '',
+    isToday: true,
   });
 
   // 3 guru aktif (admin & pending tidak dihitung); Citra sudah absen -> 1 dari 3, belum absen 2
-  assert.equal(recap.summary.totalActiveTeachers, 3);
-  assert.equal(recap.summary.activeAttendedCount, 1);
-  assert.equal(recap.summary.belumAbsenCount, 2);
-  assert.equal(recap.summary.extraNonActiveCount, 1);
+  assert.equal(recapToday.summary.totalActiveTeachers, 3);
+  assert.equal(recapToday.summary.activeAttendedCount, 1);
+  assert.equal(recapToday.summary.belumAbsenCount, 2);
+  assert.equal(recapToday.summary.extraNonActiveCount, 1);
+  // 1 dari 2 yang sudah absen datang sudah pulang
+  assert.equal(recapToday.summary.sudahPulangCount, 1);
+  assert.equal(recapToday.summary.totalRecordedCount, 2);
 
   // Sudah absen diurutkan dari paling awal (07.10 WITA dulu, lalu 07.30 WITA)
-  assert.equal(recap.sudahAbsen.length, 2);
-  assert.equal(recap.sudahAbsen[0].record.namaLengkap, 'Eks Guru Terhapus, S.Pd.');
-  assert.equal(recap.sudahAbsen[0].jamDatangLabel, '07.10 WITA');
-  assert.equal(recap.sudahAbsen[0].isDeletedAccount, true);
-  assert.equal(recap.sudahAbsen[1].record.namaLengkap, 'Citra Dewi, S.Pd.');
-  assert.equal(recap.sudahAbsen[1].jamDatangLabel, '07.30 WITA');
-  assert.equal(recap.sudahAbsen[1].isDeletedAccount, false);
+  assert.equal(recapToday.sudahAbsen.length, 2);
+  assert.equal(
+    recapToday.sudahAbsen[0].record.namaLengkap,
+    'Eks Guru Terhapus, S.Pd.',
+  );
+  assert.equal(recapToday.sudahAbsen[0].jamDatangLabel, '07.10 WITA');
+  assert.equal(recapToday.sudahAbsen[0].jamPulangLabel, '14.20 WITA');
+  assert.equal(recapToday.sudahAbsen[0].pulangStatus, 'clocked_out');
+  assert.equal(recapToday.sudahAbsen[0].isDeletedAccount, true);
+  assert.equal(recapToday.sudahAbsen[1].record.namaLengkap, 'Citra Dewi, S.Pd.');
+  assert.equal(recapToday.sudahAbsen[1].jamDatangLabel, '07.30 WITA');
+  assert.equal(recapToday.sudahAbsen[1].jamPulangLabel, '');
+  assert.equal(recapToday.sudahAbsen[1].pulangStatus, 'pending_today');
+  assert.equal(recapToday.sudahAbsen[1].isDeletedAccount, false);
+
+  // Mode TANGGAL SEBELUM HARI INI: yang belum absen pulang berstatus missed_past ("Tidak absen pulang")
+  const recapPast = buildDailyAbsensiRecap({
+    records,
+    teachers,
+    excludeUids: ['admin-1'],
+    searchQuery: '',
+    isToday: false,
+  });
+  assert.equal(recapPast.sudahAbsen[0].pulangStatus, 'clocked_out');
+  assert.equal(recapPast.sudahAbsen[1].pulangStatus, 'missed_past');
+  assert.equal(recapPast.summary.sudahPulangCount, 1);
 
   // Belum absen berisi guru active (Andi & Budi) terurut alfabetis
   assert.deepEqual(
-    recap.belumAbsen.map((t) => t.namaLengkap),
+    recapToday.belumAbsen.map((t) => t.namaLengkap),
     ['Andi Pratama, M.Pd.', 'Budi Santoso, S.Pd.'],
   );
 
@@ -542,8 +567,10 @@ test('absensiRecapHelpers mengelola tanggal WITA, mencegah tanggal masa depan, d
     teachers,
     excludeUids: ['admin-1'],
     searchQuery: 'budi@example',
+    isToday: true,
   });
   assert.equal(filtered.summary.activeAttendedCount, 1);
+  assert.equal(filtered.summary.sudahPulangCount, 1);
   assert.equal(filtered.filteredSudahAbsen.length, 0);
   assert.deepEqual(
     filtered.filteredBelumAbsen.map((t) => t.uid),
