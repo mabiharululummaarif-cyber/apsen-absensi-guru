@@ -9,8 +9,9 @@
    - Wajib disertai penulisan dokumen audit baru di `/statusHistory/{lastHistoryId}` (`actionType: 'register'`, `previousStatus: 'none'`, `newStatus: 'pending'`) dalam `writeBatch` yang sama (`getAfter`).
 4. **Anti-Bypass Akun Diblokir & Kontrol Update Guru**:
    - Guru dilarang mengubah `uid`, `email`, `role`, `createdAt`, `reviewedByUid`, maupun `reviewedByEmail`.
-   - Guru **hanya** dapat memperbarui dokumennya sendiri ketika status saat ini adalah `'rejected'` dan status barunya wajib `'pending'`, serta hanya dapat mengubah `['namaLengkap', 'status', 'statusReason', 'statusUpdatedAt', 'updatedAt', 'lastHistoryId']` dengan `statusReason == ''` dan disertai entri `/statusHistory/{lastHistoryId}` (`actionType: 'resubmit'`) secara atomik.
-   - Guru berstatus `'blocked'`, `'nonaktif'`, `'pending'`, `'menunggu'`, `'active'`, atau `'aktif'` **tidak dapat** mengubah status ataupun data akunnya sendiri.
+   - Guru berstatus `'pending'` (atau status lama `'menunggu'`) **hanya** dapat memperbarui field `namaLengkap` (beserta `updatedAt == request.time`) pada dokumennya sendiri tanpa mengubah `status`, `role`, maupun field keamanan lainnya.
+   - Guru berstatus `'rejected'` **hanya** dapat memperbarui dokumennya sendiri ketika status barunya wajib `'pending'`, serta hanya dapat mengubah `['namaLengkap', 'status', 'statusReason', 'statusUpdatedAt', 'updatedAt', 'lastHistoryId']` dengan `statusReason == ''` dan disertai entri `/statusHistory/{lastHistoryId}` (`actionType: 'resubmit'`) secara atomik.
+   - Guru berstatus `'blocked'`, `'nonaktif'`, `'active'`, atau `'aktif'` **tidak dapat** mengubah status ataupun data akunnya sendiri.
 5. **Aksi Admin Utama & Kompatibilitas Data Lama**:
    - Admin utama dapat memproses akun berstatus lama (`'menunggu'`, `'aktif'`, `'nonaktif'`) maupun baru (`'pending'`, `'active'`, `'rejected'`, `'blocked'`) menjadi `'active'`, `'rejected'`, atau `'blocked'`.
    - Admin tidak dapat mengangkat guru menjadi `'admin'`.

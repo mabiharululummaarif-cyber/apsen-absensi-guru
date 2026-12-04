@@ -8,6 +8,7 @@ import {
   Loader2,
   LogOut,
   Mail,
+  Pencil,
   RefreshCw,
   Send,
   UserRound,
@@ -17,6 +18,7 @@ import {
   NAMA_LENGKAP_MAX_LENGTH,
   formatFirestoreDateTime,
   resubmitRejectedRegistration,
+  updatePendingTeacherName,
   validateNamaLengkap,
   type UserProfile,
 } from '../services/userProfile';
@@ -44,12 +46,30 @@ export default function TeacherStatusPage({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
+  const [isEditingPendingName, setIsEditingPendingName] = useState(false);
+  const [pendingNamaInput, setPendingNamaInput] = useState(profile.namaLengkap);
+  const [pendingFieldError, setPendingFieldError] = useState('');
+  const [pendingSaveSuccess, setPendingSaveSuccess] = useState('');
+  const [isUpdatingPendingName, setIsUpdatingPendingName] = useState(false);
+
   useEffect(() => {
     setNamaLengkap(profile.namaLengkap);
-  }, [profile.namaLengkap, profile.status]);
+    if (!isEditingPendingName) {
+      setPendingNamaInput(profile.namaLengkap);
+    }
+  }, [profile.namaLengkap, profile.status, isEditingPendingName]);
+
+  useEffect(() => {
+    if (profile.status !== 'pending') {
+      setIsEditingPendingName(false);
+      setPendingFieldError('');
+      setPendingSaveSuccess('');
+      setIsUpdatingPendingName(false);
+    }
+  }, [profile.status]);
 
   const handleLogoutClick = async () => {
-    if (isLoggingOut || isSaving) return;
+    if (isLoggingOut || isSaving || isUpdatingPendingName) return;
     setSubmitError('');
     setIsLoggingOut(true);
     try {
@@ -112,6 +132,67 @@ export default function TeacherStatusPage({
   const isPending = profile.status === 'pending';
   const isRejected = profile.status === 'rejected';
   const isBlocked = profile.status === 'blocked';
+
+  const handleOpenPendingEdit = () => {
+    if (!isPending || isUpdatingPendingName || isLoggingOut) return;
+    setPendingNamaInput(profile.namaLengkap);
+    setPendingFieldError('');
+    setSubmitError('');
+    setPendingSaveSuccess('');
+    setIsEditingPendingName(true);
+  };
+
+  const handleCancelPendingEdit = () => {
+    if (isUpdatingPendingName) return;
+    setPendingNamaInput(profile.namaLengkap);
+    setPendingFieldError('');
+    setSubmitError('');
+    setIsEditingPendingName(false);
+  };
+
+  const handleSavePendingName = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!isPending || isUpdatingPendingName || isLoggingOut) return;
+
+    const validationMessage = validateNamaLengkap(pendingNamaInput);
+    if (validationMessage) {
+      setPendingFieldError(validationMessage);
+      return;
+    }
+
+    setPendingFieldError('');
+    setSubmitError('');
+    setPendingSaveSuccess('');
+    setIsUpdatingPendingName(true);
+
+    try {
+      await updatePendingTeacherName(
+        profile.docId ?? profile.uid,
+        pendingNamaInput,
+      );
+      setIsEditingPendingName(false);
+      setPendingSaveSuccess(
+        'Nama lengkap berhasil diperbarui. Akun Anda tetap menunggu persetujuan admin.',
+      );
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message.toLowerCase() : '';
+      if (
+        rawMessage.includes('permission_denied') ||
+        rawMessage.includes('permission-denied') ||
+        rawMessage.includes('insufficient permissions')
+      ) {
+        setSubmitError(
+          'Perubahan nama tidak dapat disimpan karena status akun Anda sudah berubah. Muat ulang halaman untuk melihat status terbaru.',
+        );
+      } else {
+        setSubmitError(
+          'Gagal menyimpan perubahan nama. Periksa koneksi internet lalu coba lagi.',
+        );
+      }
+    } finally {
+      setIsUpdatingPendingName(false);
+    }
+  };
 
   return (
     <main className="relative min-h-dvh w-full bg-bg-page overflow-x-hidden flex flex-col justify-between">
@@ -228,6 +309,108 @@ export default function TeacherStatusPage({
                 </dd>
               </div>
             </dl>
+          )}
+
+          {isPending && pendingSaveSuccess && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="mt-4 flex items-start gap-2 rounded-2xl border border-emerald-200 bg-mint/75 px-3.5 py-2.5 text-left text-xs sm:text-sm font-bold text-on-mint"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{pendingSaveSuccess}</span>
+            </p>
+          )}
+
+          {isPending && !isEditingPendingName && (
+            <div className="mt-4">
+              <button
+                type="button"
+                disabled={isUpdatingPendingName || isLoggingOut}
+                onClick={handleOpenPendingEdit}
+                className="w-full h-[46px] rounded-full bg-bg-surface hover:bg-bg-page border-2 border-primary/40 text-primary text-sm font-extrabold flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Periksa dan Edit Nama</span>
+              </button>
+            </div>
+          )}
+
+          {isPending && isEditingPendingName && (
+            <form
+              onSubmit={handleSavePendingName}
+              noValidate
+              className="mt-4 rounded-2xl border border-border-card bg-bg-page/60 p-4 space-y-3 text-left"
+            >
+              <div>
+                <label
+                  htmlFor="pending-edit-nama-lengkap"
+                  className="flex items-center gap-2 text-sm font-extrabold text-heading mb-1.5"
+                >
+                  <UserRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Nama Lengkap Beserta Gelar</span>
+                </label>
+                <input
+                  id="pending-edit-nama-lengkap"
+                  name="pendingNamaLengkap"
+                  type="text"
+                  maxLength={NAMA_LENGKAP_MAX_LENGTH}
+                  value={pendingNamaInput}
+                  disabled={isUpdatingPendingName || isLoggingOut}
+                  aria-invalid={Boolean(pendingFieldError)}
+                  aria-describedby={
+                    pendingFieldError ? 'pending-edit-nama-error' : undefined
+                  }
+                  onChange={(e) => {
+                    setPendingNamaInput(e.target.value);
+                    if (pendingFieldError) setPendingFieldError('');
+                    if (submitError) setSubmitError('');
+                  }}
+                  placeholder="Contoh: Ahmad Fauzi, S.Pd."
+                  className={`w-full h-[46px] px-3.5 rounded-xl border-2 bg-bg-surface text-[15px] font-semibold text-heading placeholder:text-text-placeholder focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-70 ${
+                    pendingFieldError
+                      ? 'border-error focus:border-error'
+                      : 'border-border-input focus:border-primary'
+                  }`}
+                />
+                {pendingFieldError && (
+                  <p
+                    id="pending-edit-nama-error"
+                    role="alert"
+                    className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-error"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{pendingFieldError}</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isUpdatingPendingName || isLoggingOut}
+                  onClick={handleCancelPendingEdit}
+                  className="h-10 px-4 rounded-xl bg-bg-surface hover:bg-border-card/50 border border-border-input text-sm font-extrabold text-heading cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingPendingName || isLoggingOut}
+                  className="h-10 px-4 rounded-xl bg-primary hover:bg-primary-hover text-sm font-extrabold text-on-primary inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+                >
+                  {isUpdatingPendingName && (
+                    <Loader2
+                      className="w-4 h-4 animate-spin motion-safe-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {isUpdatingPendingName ? 'Menyimpan...' : 'Simpan Nama'}
+                  </span>
+                </button>
+              </div>
+            </form>
           )}
 
           {statusMessage && isPending && (
@@ -348,7 +531,7 @@ export default function TeacherStatusPage({
             {isPending && (
               <button
                 type="button"
-                disabled={isRefreshing || isLoggingOut}
+                disabled={isRefreshing || isLoggingOut || isUpdatingPendingName}
                 onClick={handleRefreshClick}
                 className="w-full h-[48px] rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[15px] font-extrabold flex items-center justify-center gap-2 shadow-[0_4px_0_var(--color-primary-shadow)] active:translate-y-[2px] active:shadow-[0_2px_0_var(--color-primary-shadow)] disabled:opacity-75 transition-all duration-150 cursor-pointer"
               >
@@ -362,7 +545,7 @@ export default function TeacherStatusPage({
 
             <button
               type="button"
-              disabled={isLoggingOut || isSaving}
+              disabled={isLoggingOut || isSaving || isUpdatingPendingName}
               onClick={handleLogoutClick}
               className="w-full h-[48px] rounded-full bg-bg-page hover:bg-border-card/50 border-2 border-border-input text-heading text-[15px] font-extrabold tracking-wide flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
             >

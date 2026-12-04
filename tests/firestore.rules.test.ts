@@ -22,6 +22,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { formatWitaDateKey } from '../src/services/absensiHelpers.ts';
 
@@ -83,27 +84,27 @@ async function seedAbsensi(
   });
 }
 
-describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
-  before(async () => {
-    const rules = fs.readFileSync(
-      path.resolve(process.cwd(), 'firestore.rules'),
-      'utf8',
-    );
-    const { host, port } = parseEmulatorHost();
-    testEnv = await initializeTestEnvironment({
-      projectId: DEMO_PROJECT_ID,
-      firestore: { rules, host, port },
-    });
+before(async () => {
+  const rules = fs.readFileSync(
+    path.resolve(process.cwd(), 'firestore.rules'),
+    'utf8',
+  );
+  const { host, port } = parseEmulatorHost();
+  testEnv = await initializeTestEnvironment({
+    projectId: DEMO_PROJECT_ID,
+    firestore: { rules, host, port },
   });
+});
 
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
   beforeEach(async () => {
     await testEnv.clearFirestore();
-  });
-
-  after(async () => {
-    if (testEnv) {
-      await testEnv.cleanup();
-    }
   });
 
   test('guru active dapat membaca dokumen absensinya sendiri (get & list)', async () => {
@@ -586,5 +587,215 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         waktuPulang: serverTimestamp(),
       }),
     );
+  });
+});
+
+describe('Firestore Security Rules Runtime: /users/{userId} - Koreksi Nama Guru Pending', () => {
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
+  });
+
+  test('pending dapat mengubah nama sendiri (termasuk status lama menunggu), tetap tersimpan setelah login ulang, dan tetap dapat disetujui admin', async () => {
+    const uid = 'guru-pending-edit-1';
+    const legacyUid = 'guru-menunggu-edit-1';
+    const adminUid = 'admin-utama-approve';
+
+    await seedUser(uid, {
+      namaLengkap: 'Ahmad Salah Ketik',
+      email: 'ahmadpending@example.com',
+      role: 'guru',
+      status: 'pending',
+    });
+    await seedUser(legacyUid, {
+      namaLengkap: 'Hasan Menunggu',
+      email: 'hasanmenunggu@example.com',
+      role: 'guru',
+      status: 'menunggu',
+    });
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+
+    const pendingDb = testEnv
+      .authenticatedContext(uid, {
+        email: 'ahmadpending@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertSucceeds(
+      updateDoc(doc(pendingDb, 'users', uid), {
+        namaLengkap: 'Ahmad Fauzi, S.Pd.',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Status lama 'menunggu' juga tetap kompatibel
+    const legacyDb = testEnv
+      .authenticatedContext(legacyUid, {
+        email: 'hasanmenunggu@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertSucceeds(
+      updateDoc(doc(legacyDb, 'users', legacyUid), {
+        namaLengkap: 'Drs. Hasan Basri',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Simulasi logout lalu login kembali dengan context autentikasi baru
+    const reloginDb = testEnv
+      .authenticatedContext(uid, {
+        email: 'ahmadpending@example.com',
+        email_verified: true,
+      })
+      .firestore();
+    const afterReloginSnap = await assertSucceeds(getDoc(doc(reloginDb, 'users', uid)));
+    assert.equal(afterReloginSnap.data()?.namaLengkap, 'Ahmad Fauzi, S.Pd.');
+    assert.equal(afterReloginSnap.data()?.status, 'pending');
+    assert.equal(afterReloginSnap.data()?.role, 'guru');
+
+    // Admin tetap dapat menyetujui akun memakai nama terbaru
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    const historyRef = doc(collection(adminDb, 'statusHistory'));
+    const batch = writeBatch(adminDb);
+    batch.update(doc(adminDb, 'users', uid), {
+      status: 'active',
+      statusReason: '',
+      reviewedByUid: adminUid,
+      reviewedByEmail: ADMIN_EMAIL,
+      lastHistoryId: historyRef.id,
+      statusUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(historyRef, {
+      targetUid: uid,
+      targetName: 'Ahmad Fauzi, S.Pd.',
+      targetEmail: 'ahmadpending@example.com',
+      previousStatus: 'pending',
+      newStatus: 'active',
+      actionType: 'approve',
+      reason: 'Pendaftaran disetujui oleh admin utama',
+      changedByUid: adminUid,
+      changedByEmail: ADMIN_EMAIL,
+      changedAt: serverTimestamp(),
+    });
+    await assertSucceeds(batch.commit());
+
+    // Setelah disetujui (active), guru tidak bisa lagi mengedit namanya sendiri
+    await assertFails(
+      updateDoc(doc(reloginDb, 'users', uid), {
+        namaLengkap: 'Nama Diubah Lagi',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('pending ditolak mengubah akun orang lain, mengubah role/status/field lain, dan status active/rejected/blocked ditolak memakai jalur edit ini', async () => {
+    await seedUser('guru-pending-a', {
+      namaLengkap: 'Guru Pending A',
+      email: 'pendinga@example.com',
+      role: 'guru',
+      status: 'pending',
+    });
+    await seedUser('guru-pending-b', {
+      namaLengkap: 'Guru Pending B',
+      email: 'pendingb@example.com',
+      role: 'guru',
+      status: 'pending',
+    });
+    await seedUser('guru-active', {
+      namaLengkap: 'Guru Active',
+      email: 'active@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser('guru-rejected', {
+      namaLengkap: 'Guru Rejected',
+      email: 'rejected@example.com',
+      role: 'guru',
+      status: 'rejected',
+    });
+    await seedUser('guru-blocked', {
+      namaLengkap: 'Guru Blocked',
+      email: 'blocked@example.com',
+      role: 'guru',
+      status: 'blocked',
+    });
+
+    const pendingADb = testEnv
+      .authenticatedContext('guru-pending-a', {
+        email: 'pendinga@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Tidak boleh ubah nama akun lain
+    await assertFails(
+      updateDoc(doc(pendingADb, 'users', 'guru-pending-b'), {
+        namaLengkap: 'Diubah Orang Lain',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Tidak boleh ubah role, status, email, uid, atau menambah field lain
+    await assertFails(
+      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
+        namaLengkap: 'Guru Pending A',
+        role: 'admin',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
+        namaLengkap: 'Guru Pending A',
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
+        namaLengkap: 'Guru Pending A',
+        email: 'spoof@example.com',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
+        namaLengkap: 'Guru Pending A',
+        statusReason: 'Dipalsukan',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Active, rejected, dan blocked tidak boleh memakai fitur edit nama langsung
+    for (const item of [
+      { uid: 'guru-active', email: 'active@example.com' },
+      { uid: 'guru-rejected', email: 'rejected@example.com' },
+      { uid: 'guru-blocked', email: 'blocked@example.com' },
+    ]) {
+      const ctxDb = testEnv
+        .authenticatedContext(item.uid, {
+          email: item.email,
+          email_verified: true,
+        })
+        .firestore();
+      await assertFails(
+        updateDoc(doc(ctxDb, 'users', item.uid), {
+          namaLengkap: 'Percobaan Edit Langsung',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
   });
 });

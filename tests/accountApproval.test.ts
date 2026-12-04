@@ -227,9 +227,15 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
     /allow list:\s*if isPrimaryAdmin\(\)\s*\|\|\s*\(\s*isVerifiedUser\(\)[\s\S]*resource\.data\.uid == request\.auth\.uid[\s\S]*resource\.data\.email == request\.auth\.token\.email/,
   );
 
-  // Guru hanya boleh update ketika existing().status == 'rejected' -> 'pending' (anti-bypass blocked)
+  // Guru hanya boleh update penuh ketika existing().status == 'rejected' -> 'pending' (anti-bypass blocked)
   assert.match(rulesText, /existing\(\)\.status\.lower\(\) == 'rejected'/);
   assert.match(rulesText, /incoming\(\)\.status == 'pending'/);
+
+  // Guru berstatus pending (termasuk 'menunggu') hanya boleh mengubah namaLengkap (+ updatedAt) tanpa mengubah role/status
+  assert.match(
+    rulesText,
+    /existing\(\)\.status\.lower\(\) in \['pending', 'menunggu'\][\s\S]*incoming\(\)\.status == existing\(\)\.status[\s\S]*incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\[\s*'namaLengkap',\s*'updatedAt'\s*\]\)/,
+  );
 
   // Penolakan oleh admin wajib alasan >= 3 karakter
   assert.match(
