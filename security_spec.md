@@ -7,11 +7,11 @@
    - Pengguna selain admin utama wajib menetapkan `role: 'guru'`, `status: 'pending'`, `uid == request.auth.uid`, `email == request.auth.token.email`, serta `createdAt == request.time`, `updatedAt == request.time`, `statusUpdatedAt == request.time`.
    - Tidak diperbolehkan mengisi `statusReason`, `reviewedByUid`, atau `reviewedByEmail` saat registrasi baru.
    - Wajib disertai penulisan dokumen audit baru di `/statusHistory/{lastHistoryId}` (`actionType: 'register'`, `previousStatus: 'none'`, `newStatus: 'pending'`) dalam `writeBatch` yang sama (`getAfter`).
-4. **Anti-Bypass Akun Diblokir & Kontrol Update Guru**:
+4. **Anti-Bypass Akun & Kontrol Update Guru**:
    - Guru dilarang mengubah `uid`, `email`, `role`, `createdAt`, `reviewedByUid`, maupun `reviewedByEmail`.
-   - Guru berstatus `'pending'` (atau status lama `'menunggu'`) **hanya** dapat memperbarui field `namaLengkap` (beserta `updatedAt == request.time`) pada dokumennya sendiri tanpa mengubah `status`, `role`, maupun field keamanan lainnya.
-   - Guru berstatus `'rejected'` **hanya** dapat memperbarui dokumennya sendiri ketika status barunya wajib `'pending'`, serta hanya dapat mengubah `['namaLengkap', 'status', 'statusReason', 'statusUpdatedAt', 'updatedAt', 'lastHistoryId']` dengan `statusReason == ''` dan disertai entri `/statusHistory/{lastHistoryId}` (`actionType: 'resubmit'`) secara atomik.
-   - Guru berstatus `'blocked'`, `'nonaktif'`, `'active'`, atau `'aktif'` **tidak dapat** mengubah status ataupun data akunnya sendiri.
+   - Guru berstatus `'pending'` (maupun status lama `'menunggu'`) **tidak boleh** mengubah nama (`namaLengkap`), status, maupun field apa pun pada dokumen akunnya sendiri di Firestore.
+   - Guru berstatus `'rejected'` **hanya** dapat memperbarui dokumennya sendiri ketika status barunya wajib `'pending'`, serta hanya dapat mengubah `['namaLengkap', 'status', 'statusReason', 'lastHistoryId', 'statusUpdatedAt', 'updatedAt']` dengan `statusReason == ''` dan disertai entri `/statusHistory/{lastHistoryId}` (`actionType: 'resubmit'`) secara atomik.
+   - Guru berstatus `'active'`, `'aktif'`, `'blocked'`, atau `'nonaktif'` **tidak dapat** mengubah nama, status, data sensitif, ataupun field lain pada akunnya sendiri.
 5. **Aksi Admin Utama & Kompatibilitas Data Lama**:
    - Admin utama dapat memproses akun berstatus lama (`'menunggu'`, `'aktif'`, `'nonaktif'`) maupun baru (`'pending'`, `'active'`, `'rejected'`, `'blocked'`) menjadi `'active'`, `'rejected'`, atau `'blocked'`.
    - Admin tidak dapat mengangkat guru menjadi `'admin'`.
@@ -45,7 +45,7 @@ Seluruh skenario berikut wajib menghasilkan penolakan (`PERMISSION_DENIED`) oleh
 3. **Self-activate status on create**: Pendaftar guru mengirim `role: 'guru', status: 'active'` saat registrasi.
 4. **Privilege escalation on update**: Guru mengubah `role` dari `'guru'` ke `'admin'`.
 5. **Promote teacher to admin**: Admin atau pengguna mencoba mengubah `role` guru lain menjadi `'admin'`.
-6. **Self-approve from pending**: Guru berstatus `'pending'` atau `'menunggu'` mencoba mengubah `status` menjadi `'active'`.
+6. **Self-edit / self-approve from pending**: Guru berstatus `'pending'` atau `'menunggu'` mencoba mengubah `namaLengkap` atau mengubah `status` menjadi `'active'` secara langsung.
 7. **Blocked user bypass via update**: Guru berstatus `'blocked'` atau `'nonaktif'` mencoba mengubah `status` menjadi `'pending'` atau `'active'`.
 8. **Blocked user bypass via duplicate create**: Guru berstatus `'blocked'` mencoba membuat ulang dokumen `/users/{uid}` miliknya.
 9. **Reject without mandatory reason**: Admin mencoba mengubah status guru ke `'rejected'` dengan `statusReason: ''` atau `reason` kurang dari 3 karakter.

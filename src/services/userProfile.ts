@@ -217,33 +217,6 @@ export async function resubmitRejectedRegistration(
   }
 }
 
-export async function updatePendingTeacherName(
-  targetDocId: string,
-  namaLengkap: string,
-): Promise<string> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    throw new Error('OFFLINE');
-  }
-
-  const trimmedName = namaLengkap.trim();
-  const validationError = validateNamaLengkap(trimmedName);
-  if (validationError) {
-    throw new Error(validationError);
-  }
-
-  const userPath = `users/${targetDocId}`;
-  try {
-    await updateDoc(doc(db, 'users', targetDocId), {
-      namaLengkap: trimmedName,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
-  }
-
-  return trimmedName;
-}
-
 export async function syncPrimaryAdminRole(
   uid: string,
   email: string | null | undefined,

@@ -616,11 +616,24 @@ test('TeacherStatusPage: pending tidak punya tombol edit nama, tetapi tetap tamp
     path.resolve(process.cwd(), 'src/components/TeacherStatusPage.tsx'),
     'utf8',
   );
+  const userProfileSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/userProfile.ts'),
+    'utf8',
+  );
+  const securitySpecText = fs.readFileSync(
+    path.resolve(process.cwd(), 'security_spec.md'),
+    'utf8',
+  );
 
-  // Halaman pending tidak menampilkan tombol/form edit nama
+  // Halaman pending maupun service tidak lagi menyediakan fungsi edit nama guru pending
   assert.doesNotMatch(statusPageSource, /Periksa dan Edit Nama/);
   assert.doesNotMatch(statusPageSource, /updatePendingTeacherName/);
   assert.doesNotMatch(statusPageSource, /Simpan Nama/);
+  assert.doesNotMatch(userProfileSource, /updatePendingTeacherName/);
+  assert.match(
+    securitySpecText,
+    /Guru berstatus `'pending'` \(maupun status lama `'menunggu'`\) \*\*tidak boleh\*\* mengubah nama/,
+  );
 
   // Tetap menampilkan info pendaftaran, status peninjauan, dan tombol Periksa Status Terbaru
   assert.match(statusPageSource, /Pendaftaran Sedang Ditinjau Admin/);
