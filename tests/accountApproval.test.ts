@@ -233,11 +233,19 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   // Guru hanya boleh update penuh ketika existing().status == 'rejected' -> 'pending' (anti-bypass blocked)
   assert.match(rulesText, /existing\(\)\.status\.lower\(\) == 'rejected'/);
   assert.match(rulesText, /incoming\(\)\.status == 'pending'/);
-
-  // Guru berstatus pending (termasuk 'menunggu') hanya boleh mengubah namaLengkap (+ updatedAt) tanpa mengubah role/status
   assert.match(
     rulesText,
-    /existing\(\)\.status\.lower\(\) in \['pending', 'menunggu'\][\s\S]*incoming\(\)\.status == existing\(\)\.status[\s\S]*incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\[\s*'namaLengkap',\s*'updatedAt'\s*\]\)/,
+    /hasMatchingAuditLog\([\s\S]*incoming\(\)\.lastHistoryId,[\s\S]*userId,[\s\S]*existing\(\)\.status,[\s\S]*'pending',[\s\S]*'resubmit'[\s\S]*\)/,
+  );
+
+  // Guru berstatus pending (maupun status lama 'menunggu') ditolak mengubah namaLengkap langsung di Firestore
+  assert.doesNotMatch(
+    rulesText,
+    /existing\(\)\.status\.lower\(\) in \['pending', 'menunggu'\]/,
+  );
+  assert.doesNotMatch(
+    rulesText,
+    /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\[\s*'namaLengkap',\s*'updatedAt'\s*\]\)/,
   );
 
   // Penolakan oleh admin wajib alasan >= 3 karakter

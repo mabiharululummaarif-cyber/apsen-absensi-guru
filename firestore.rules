@@ -292,8 +292,7 @@ service cloud.firestore {
       // 1) Admin utama menyinkronkan profil miliknya sendiri
       // 2) Admin utama menyetujui/menolak/memblokir/mengaktifkan kembali akun guru (atomik dengan statusHistory)
       // 3) Guru berstatus 'rejected' memperbaiki nama lengkap & mengajukan ulang ('rejected' -> 'pending') atomik dengan statusHistory
-      // 4) Guru berstatus 'pending' (atau status lama 'menunggu') memperbaiki namaLengkap miliknya sendiri tanpa mengubah status/role
-      // Catatan: Guru berstatus 'blocked' / 'nonaktif' / 'active' / 'aktif' ditolak untuk mengubah akun sendiri
+      // Catatan: Guru berstatus 'pending' / 'menunggu' / 'blocked' / 'nonaktif' / 'active' / 'aktif' ditolak untuk mengubah akun sendiri
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidUserProfile(incoming())
@@ -379,18 +378,6 @@ service cloud.firestore {
               'pending',
               'resubmit'
             )
-          )
-          || (
-            !isPrimaryAdmin()
-            && (isOwner(userId) || ('uid' in existing() && existing().uid == request.auth.uid))
-            && existing().role == 'guru'
-            && incoming().role == 'guru'
-            && existing().status.lower() in ['pending', 'menunggu']
-            && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'namaLengkap',
-              'updatedAt'
-            ])
           )
         );
 

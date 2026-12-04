@@ -590,17 +590,16 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
   });
 });
 
-describe('Firestore Security Rules Runtime: /users/{userId} - Koreksi Nama Guru Pending', () => {
+describe('Firestore Security Rules Runtime: /users/{userId} - Kontrol Update Guru Pending & Rejected', () => {
   beforeEach(async () => {
     await testEnv.clearFirestore();
   });
 
-  test('pending dapat mengubah nama sendiri (termasuk status lama menunggu), tetap tersimpan setelah login ulang, dan tetap dapat disetujui admin', async () => {
-    const uid = 'guru-pending-edit-1';
-    const legacyUid = 'guru-menunggu-edit-1';
-    const adminUid = 'admin-utama-approve';
+  test("guru pending dan status lama 'menunggu' ditolak mengubah nama sendiri, akun lain, maupun field sensitif", async () => {
+    const pendingUid = 'guru-pending-blocked-edit';
+    const legacyUid = 'guru-menunggu-blocked-edit';
 
-    await seedUser(uid, {
+    await seedUser(pendingUid, {
       namaLengkap: 'Ahmad Salah Ketik',
       email: 'ahmadpending@example.com',
       role: 'guru',
@@ -612,28 +611,43 @@ describe('Firestore Security Rules Runtime: /users/{userId} - Koreksi Nama Guru 
       role: 'guru',
       status: 'menunggu',
     });
-    await seedUser(adminUid, {
-      namaLengkap: 'Admin Utama',
-      email: ADMIN_EMAIL,
-      role: 'admin',
-      status: 'active',
-    });
 
     const pendingDb = testEnv
-      .authenticatedContext(uid, {
+      .authenticatedContext(pendingUid, {
         email: 'ahmadpending@example.com',
         email_verified: true,
       })
       .firestore();
 
-    await assertSucceeds(
-      updateDoc(doc(pendingDb, 'users', uid), {
+    // Guru pending ditolak saat mengubah namaLengkap
+    await assertFails(
+      updateDoc(doc(pendingDb, 'users', pendingUid), {
         namaLengkap: 'Ahmad Fauzi, S.Pd.',
         updatedAt: serverTimestamp(),
       }),
     );
 
-    // Status lama 'menunggu' juga tetap kompatibel
+    // Guru pending ditolak mengubah akun orang lain atau memalsukan status/role
+    await assertFails(
+      updateDoc(doc(pendingDb, 'users', legacyUid), {
+        namaLengkap: 'Diubah Orang Lain',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(pendingDb, 'users', pendingUid), {
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(pendingDb, 'users', pendingUid), {
+        role: 'admin',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Guru berstatus lama 'menunggu' juga ditolak saat mengubah namaLengkap
     const legacyDb = testEnv
       .authenticatedContext(legacyUid, {
         email: 'hasanmenunggu@example.com',
@@ -641,47 +655,119 @@ describe('Firestore Security Rules Runtime: /users/{userId} - Koreksi Nama Guru 
       })
       .firestore();
 
-    await assertSucceeds(
+    await assertFails(
       updateDoc(doc(legacyDb, 'users', legacyUid), {
         namaLengkap: 'Drs. Hasan Basri',
         updatedAt: serverTimestamp(),
       }),
     );
+  });
 
-    // Simulasi logout lalu login kembali dengan context autentikasi baru
-    const reloginDb = testEnv
-      .authenticatedContext(uid, {
-        email: 'ahmadpending@example.com',
+  test('guru rejected tetap berhasil memperbaiki nama dan mengajukan ulang secara atomik dengan statusHistory resubmit, lalu dapat disetujui admin', async () => {
+    const rejectedUid = 'guru-rejected-resubmit-1';
+    const adminUid = 'admin-utama-approve';
+
+    await seedUser(rejectedUid, {
+      namaLengkap: 'Rina',
+      email: 'rina.rejected@example.com',
+      role: 'guru',
+      status: 'rejected',
+    });
+    await seedUser('guru-active', {
+      namaLengkap: 'Guru Active',
+      email: 'active@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser('guru-blocked', {
+      namaLengkap: 'Guru Blocked',
+      email: 'blocked@example.com',
+      role: 'guru',
+      status: 'blocked',
+    });
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+
+    const rejectedDb = testEnv
+      .authenticatedContext(rejectedUid, {
+        email: 'rina.rejected@example.com',
         email_verified: true,
       })
       .firestore();
-    const afterReloginSnap = await assertSucceeds(getDoc(doc(reloginDb, 'users', uid)));
-    assert.equal(afterReloginSnap.data()?.namaLengkap, 'Ahmad Fauzi, S.Pd.');
-    assert.equal(afterReloginSnap.data()?.status, 'pending');
-    assert.equal(afterReloginSnap.data()?.role, 'guru');
 
-    // Admin tetap dapat menyetujui akun memakai nama terbaru
+    // Guru rejected ditolak mengubah nama saja tanpa alur resubmit atomik
+    await assertFails(
+      updateDoc(doc(rejectedDb, 'users', rejectedUid), {
+        namaLengkap: 'Rina Tanpa Resubmit, S.Pd.',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Alur resmi rejected -> pending atomik dengan statusHistory actionType 'resubmit' berhasil
+    const resubmitHistoryRef = doc(collection(rejectedDb, 'statusHistory'));
+    const resubmitBatch = writeBatch(rejectedDb);
+    resubmitBatch.update(doc(rejectedDb, 'users', rejectedUid), {
+      namaLengkap: 'Rina Perbaikan, S.Pd.',
+      status: 'pending',
+      statusReason: '',
+      lastHistoryId: resubmitHistoryRef.id,
+      statusUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    resubmitBatch.set(resubmitHistoryRef, {
+      targetUid: rejectedUid,
+      targetName: 'Rina Perbaikan, S.Pd.',
+      targetEmail: 'rina.rejected@example.com',
+      previousStatus: 'rejected',
+      newStatus: 'pending',
+      actionType: 'resubmit',
+      reason: 'Data diperbaiki dan diajukan ulang oleh guru',
+      changedByUid: rejectedUid,
+      changedByEmail: 'rina.rejected@example.com',
+      changedAt: serverTimestamp(),
+    });
+    await assertSucceeds(resubmitBatch.commit());
+
+    const updatedSnap = await assertSucceeds(
+      getDoc(doc(rejectedDb, 'users', rejectedUid)),
+    );
+    assert.equal(updatedSnap.data()?.namaLengkap, 'Rina Perbaikan, S.Pd.');
+    assert.equal(updatedSnap.data()?.status, 'pending');
+
+    // Setelah kembali menjadi pending, guru tidak bisa mengedit nama langsung lagi
+    await assertFails(
+      updateDoc(doc(rejectedDb, 'users', rejectedUid), {
+        namaLengkap: 'Rina Diubah Saat Pending',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Admin tetap dapat menyetujui akun memakai nama hasil perbaikan
     const adminDb = testEnv
       .authenticatedContext(adminUid, {
         email: ADMIN_EMAIL,
         email_verified: true,
       })
       .firestore();
-    const historyRef = doc(collection(adminDb, 'statusHistory'));
-    const batch = writeBatch(adminDb);
-    batch.update(doc(adminDb, 'users', uid), {
+    const approveHistoryRef = doc(collection(adminDb, 'statusHistory'));
+    const approveBatch = writeBatch(adminDb);
+    approveBatch.update(doc(adminDb, 'users', rejectedUid), {
       status: 'active',
       statusReason: '',
       reviewedByUid: adminUid,
       reviewedByEmail: ADMIN_EMAIL,
-      lastHistoryId: historyRef.id,
+      lastHistoryId: approveHistoryRef.id,
       statusUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.set(historyRef, {
-      targetUid: uid,
-      targetName: 'Ahmad Fauzi, S.Pd.',
-      targetEmail: 'ahmadpending@example.com',
+    approveBatch.set(approveHistoryRef, {
+      targetUid: rejectedUid,
+      targetName: 'Rina Perbaikan, S.Pd.',
+      targetEmail: 'rina.rejected@example.com',
       previousStatus: 'pending',
       newStatus: 'active',
       actionType: 'approve',
@@ -690,98 +776,11 @@ describe('Firestore Security Rules Runtime: /users/{userId} - Koreksi Nama Guru 
       changedByEmail: ADMIN_EMAIL,
       changedAt: serverTimestamp(),
     });
-    await assertSucceeds(batch.commit());
+    await assertSucceeds(approveBatch.commit());
 
-    // Setelah disetujui (active), guru tidak bisa lagi mengedit namanya sendiri
-    await assertFails(
-      updateDoc(doc(reloginDb, 'users', uid), {
-        namaLengkap: 'Nama Diubah Lagi',
-        updatedAt: serverTimestamp(),
-      }),
-    );
-  });
-
-  test('pending ditolak mengubah akun orang lain, mengubah role/status/field lain, dan status active/rejected/blocked ditolak memakai jalur edit ini', async () => {
-    await seedUser('guru-pending-a', {
-      namaLengkap: 'Guru Pending A',
-      email: 'pendinga@example.com',
-      role: 'guru',
-      status: 'pending',
-    });
-    await seedUser('guru-pending-b', {
-      namaLengkap: 'Guru Pending B',
-      email: 'pendingb@example.com',
-      role: 'guru',
-      status: 'pending',
-    });
-    await seedUser('guru-active', {
-      namaLengkap: 'Guru Active',
-      email: 'active@example.com',
-      role: 'guru',
-      status: 'active',
-    });
-    await seedUser('guru-rejected', {
-      namaLengkap: 'Guru Rejected',
-      email: 'rejected@example.com',
-      role: 'guru',
-      status: 'rejected',
-    });
-    await seedUser('guru-blocked', {
-      namaLengkap: 'Guru Blocked',
-      email: 'blocked@example.com',
-      role: 'guru',
-      status: 'blocked',
-    });
-
-    const pendingADb = testEnv
-      .authenticatedContext('guru-pending-a', {
-        email: 'pendinga@example.com',
-        email_verified: true,
-      })
-      .firestore();
-
-    // Tidak boleh ubah nama akun lain
-    await assertFails(
-      updateDoc(doc(pendingADb, 'users', 'guru-pending-b'), {
-        namaLengkap: 'Diubah Orang Lain',
-        updatedAt: serverTimestamp(),
-      }),
-    );
-
-    // Tidak boleh ubah role, status, email, uid, atau menambah field lain
-    await assertFails(
-      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
-        namaLengkap: 'Guru Pending A',
-        role: 'admin',
-        updatedAt: serverTimestamp(),
-      }),
-    );
-    await assertFails(
-      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
-        namaLengkap: 'Guru Pending A',
-        status: 'active',
-        updatedAt: serverTimestamp(),
-      }),
-    );
-    await assertFails(
-      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
-        namaLengkap: 'Guru Pending A',
-        email: 'spoof@example.com',
-        updatedAt: serverTimestamp(),
-      }),
-    );
-    await assertFails(
-      updateDoc(doc(pendingADb, 'users', 'guru-pending-a'), {
-        namaLengkap: 'Guru Pending A',
-        statusReason: 'Dipalsukan',
-        updatedAt: serverTimestamp(),
-      }),
-    );
-
-    // Active, rejected, dan blocked tidak boleh memakai fitur edit nama langsung
+    // Active dan blocked tetap ditolak mengedit profilnya sendiri
     for (const item of [
       { uid: 'guru-active', email: 'active@example.com' },
-      { uid: 'guru-rejected', email: 'rejected@example.com' },
       { uid: 'guru-blocked', email: 'blocked@example.com' },
     ]) {
       const ctxDb = testEnv

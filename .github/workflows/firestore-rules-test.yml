@@ -39,7 +39,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+
+      - name: Siapkan Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Siapkan Java 21 LTS untuk Firebase Emulator
         uses: actions/setup-java@v4
@@ -47,17 +49,27 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Cache dependensi Bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
       - name: Cache biner Firebase Emulator
         uses: actions/cache@v4
         with:
           path: ~/.cache/firebase/emulators
           key: ${{ runner.os }}-firebase-emulators-v1
 
-      - name: Instal dependensi proyek secara konsisten dari lockfile
-        run: npm ci --no-audit --no-fund
+      - name: Instal dependensi proyek secara konsisten dari bun.lock
+        run: bun install --frozen-lockfile
 
       - name: Instal Firebase CLI (lokal runner tanpa akses produksi)
-        run: npm install --global firebase-tools
+        run: |
+          npm install --global firebase-tools
+          firebase --version
 
       - name: Validasi sintaks & aturan keamanan statis firestore.rules
         run: npx eslint firestore.rules
