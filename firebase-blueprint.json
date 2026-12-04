@@ -223,6 +223,11 @@
           "type": "string",
           "format": "date-time",
           "description": "Waktu kedatangan guru dari serverTimestamp() Firestore."
+        },
+        "waktuPulang": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pulang guru pada hari yang sama dari serverTimestamp() Firestore."
         }
       },
       "required": ["uid", "namaLengkap", "email", "tanggal", "waktuDatang"]
@@ -245,7 +250,7 @@
       "schema": {
         "$ref": "#/entities/AbsensiDatang"
       },
-      "description": "Menyimpan catatan absen datang harian guru dengan ID {uid}_{YYYY-MM-DD}."
+      "description": "Menyimpan catatan absen datang dan absen pulang harian guru dengan ID {uid}_{YYYY-MM-DD}."
     },
     "/admins/{adminId}": {
       "schema": {

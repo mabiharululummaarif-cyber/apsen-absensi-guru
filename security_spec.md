@@ -21,13 +21,21 @@
    - Guru terverifikasi hanya dapat membaca (`get`) dan mencari (`list`) dokumen `/users` miliknya sendiri (berdasarkan document ID `uid`, field `uid == request.auth.uid`, atau `email == request.auth.token.email` untuk kompatibilitas dokumen lama); `list` seluruh `/users` tanpa filter pemilik dan seluruh akses baca (`get`, `list`) ke `/statusHistory` hanya diizinkan bagi admin utama terverifikasi.
    - Koleksi `/statusHistory/{historyId}` tidak dapat diubah (`allow update: if false;`), setiap `create` di `/statusHistory` wajib terhubung atomik (`getAfter`) dengan pembaruan `lastHistoryId` pada `/users/{targetUid}`, dan `delete` di `/statusHistory` hanya diizinkan bagi admin utama terhadap riwayat milik guru (`targetUid != request.auth.uid`).
 7. **Koleksi `/admins/{adminId}`**: Tetap dikunci penuh (`allow read, write: if false`).
-8. **Absen Datang Harian (`/absensi/{absenId}`)**:
+8. **Absen Datang & Absen Pulang Harian (`/absensi/{absenId}`)**:
    - Wajib terautentikasi dengan `email_verified == true`.
    - `create` hanya diizinkan bila dokumen `users/{request.auth.uid}` ada dan memiliki `role == 'guru'` serta `status == 'active'` persis.
    - ID dokumen wajib `{uid}_{tanggal}`, `uid == request.auth.uid`, `tanggal` cocok dengan tanggal WITA (`request.time + 8 jam`), `waktuDatang == request.time`, `namaLengkap` & `email` cocok dengan dokumen `users/{uid}`, dan hanya memuat 5 field (`uid`, `namaLengkap`, `email`, `tanggal`, `waktuDatang`).
    - `get` diizinkan bagi pengguna terverifikasi (`email_verified == true`) hanya jika `absenId` valid dan cocok dengan pola `{request.auth.uid}_{YYYY-MM-DD}` tanpa membaca `resource.data`, sehingga pengecekan dokumen absensi hari ini yang belum ada tetap berjalan tanpa error.
    - `list` diizinkan bagi pengguna terverifikasi (`email_verified == true`) hanya untuk dokumen milik sendiri (`resource.data.uid == request.auth.uid`).
-   - `update` dan `delete` pada `/absensi` ditolak sepenuhnya (`if false`).
+   - `update` hanya diizinkan sekali untuk mencatat **Absen Pulang** (`waktuPulang`) bila seluruh syarat berikut terpenuhi:
+     - pengguna terverifikasi (`email_verified == true`), `absenId` valid berawalan `request.auth.uid + '_'`, dan `existing().uid == request.auth.uid`;
+     - dokumen `users/{request.auth.uid}` ada dengan `role == 'guru'` dan `status == 'active'` persis;
+     - `waktuPulang` belum ada pada dokumen lama (`!('waktuPulang' in existing())`);
+     - field yang berubah hanya `['waktuPulang']` (`diff(existing()).affectedKeys().hasOnly(['waktuPulang'])`);
+     - `waktuPulang == request.time` (wajib `serverTimestamp()`);
+     - `existing().tanggal` sama dengan tanggal WITA hari ini (`formatWitaDate(request.time + 8 jam)`) dan `request.time >= existing().waktuDatang`;
+     - seluruh key dokumen akhir hanya boleh `['uid', 'namaLengkap', 'email', 'tanggal', 'waktuDatang', 'waktuPulang']`.
+   - `delete` pada `/absensi` ditolak sepenuhnya (`if false`).
 
 ## 2. Skenario Uji Serangan ("Dirty Dozen+")
 Seluruh skenario berikut wajib menghasilkan penolakan (`PERMISSION_DENIED`) oleh Firestore Rules:
@@ -45,4 +53,4 @@ Seluruh skenario berikut wajib menghasilkan penolakan (`PERMISSION_DENIED`) oleh
 12. **Audit log tampering (update / non-admin delete)**: Siapa pun mencoba mengubah (`update`) entri `/statusHistory/{id}`, atau guru non-admin mencoba menghapus `/statusHistory/{id}` atau `/users/{id}` (termasuk akunnya sendiri), atau admin mencoba menghapus dokumen miliknya sendiri.
 13. **Cross-user PII read / list scraping**: Guru membaca `/users/{guruLain}` (`get`), `users` (`list`), atau `statusHistory` (`get`/`list`).
 14. **Email spoofing, unverified token & shadow fields**: Token `email_verified: false`, email tidak cocok token, field liar (`isAdmin: true`), atau timestamp palsu (`updatedAt != request.time`).
-15. **Absen bypass (inactive/pending/blocked/admin, fake time/date, cross-user read, tamper)**: Guru berstatus selain `'active'` (`pending`, `rejected`, `blocked`, `'aktif'`) atau admin mencoba `create` di `/absensi`, pengguna terverifikasi mencoba `get` dengan `absenId` di luar pola `{uid}_{YYYY-MM-DD}` atau milik UID lain, pengguna mengirim `waktuDatang` bukan `request.time`, memalsukan `tanggal` di luar tanggal WITA `request.time`, menyisipkan field ekstra, membaca `/absensi` milik guru lain (`get` maupun `list`), atau mengubah/menghapus dokumen `/absensi`.
+15. **Absen bypass (inactive/pending/blocked/admin, fake time/date, cross-user read, tamper, duplicate clock-out)**: Guru berstatus selain `'active'` (`pending`, `rejected`, `blocked`, `'aktif'`) atau admin mencoba `create` atau `update` `waktuPulang` di `/absensi`, pengguna terverifikasi mencoba `get` dengan `absenId` di luar pola `{uid}_{YYYY-MM-DD}` atau milik UID lain, pengguna mengirim `waktuDatang` atau `waktuPulang` bukan `request.time`, memalsukan `tanggal` di luar tanggal WITA `request.time` (termasuk mencoba `update` `waktuPulang` pada dokumen hari kemarin), mengisi ulang `waktuPulang` yang sudah ada, mengubah field `uid`/`namaLengkap`/`email`/`tanggal`/`waktuDatang`, menyisipkan field ekstra, membaca `/absensi` milik guru lain (`get` maupun `list`), atau menghapus dokumen `/absensi`.

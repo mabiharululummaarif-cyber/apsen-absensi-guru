@@ -3,6 +3,7 @@ import {
   getDocFromServer,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
@@ -17,6 +18,11 @@ export interface SubmitAbsenDatangParams {
   uid: string;
   namaLengkap: string;
   email: string;
+  tanggal: string;
+}
+
+export interface SubmitAbsenPulangParams {
+  uid: string;
   tanggal: string;
 }
 
@@ -82,6 +88,36 @@ export async function submitAbsenDatang({
 
   if (!serverRecord) {
     throw new Error('ABSEN_NOT_FOUND_AFTER_WRITE');
+  }
+
+  return serverRecord;
+}
+
+export async function submitAbsenPulang({
+  uid,
+  tanggal,
+}: SubmitAbsenPulangParams): Promise<AbsenDatangRecord> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('OFFLINE');
+  }
+
+  const absenId = buildAbsenDocId(uid, tanggal);
+  const absenRef = doc(db, 'absensi', absenId);
+
+  await withTimeout(
+    updateDoc(absenRef, {
+      waktuPulang: serverTimestamp(),
+    }),
+    ABSEN_REQUEST_TIMEOUT_MS,
+  );
+
+  const serverRecord = await withTimeout(
+    fetchAbsenDatangFromServer(absenId),
+    ABSEN_REQUEST_TIMEOUT_MS,
+  );
+
+  if (!serverRecord || !serverRecord.waktuPulang) {
+    throw new Error('ABSEN_PULANG_NOT_FOUND_AFTER_WRITE');
   }
 
   return serverRecord;

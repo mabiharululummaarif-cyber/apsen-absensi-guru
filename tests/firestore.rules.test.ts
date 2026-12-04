@@ -377,7 +377,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     );
   });
 
-  test('guru tidak dapat membuat absen dua kali pada tanggal yang sama dan tidak dapat mengubah atau menghapus absensi', async () => {
+  test('guru tidak dapat membuat absen dua kali pada tanggal yang sama, tidak dapat mengubah field datang, dan tidak dapat menghapus absensi', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const uid = 'guru-once-1';
     const absenId = `${uid}_${todayWita}`;
@@ -417,12 +417,162 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // Update dan delete ditolak
+    // Mengubah field selain waktuPulang dan menghapus dokumen ditolak
     await assertFails(
       updateDoc(doc(db, 'absensi', absenId), {
         namaLengkap: 'Nama Diubah',
       }),
     );
     await assertFails(deleteDoc(doc(db, 'absensi', absenId)));
+  });
+
+  test('Absen Pulang: guru active dapat mengisi waktuPulang sekali di hari WITA yang sama, dan ditolak bila melanggar syarat', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const yesterdayWita = formatWitaDateKey(Date.now() - 24 * 60 * 60 * 1000);
+    const uid = 'guru-pulang-1';
+    const absenId = `${uid}_${todayWita}`;
+    const yesterdayAbsenId = `${uid}_${yesterdayWita}`;
+
+    await seedUser(uid, {
+      namaLengkap: 'Dewi Lestari, S.Pd.',
+      email: 'dewi@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser('guru-pulang-lain', {
+      namaLengkap: 'Guru Lain, S.Pd.',
+      email: 'gurulain@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser('guru-pulang-pending', {
+      namaLengkap: 'Guru Pending, S.Pd.',
+      email: 'pendingpulang@example.com',
+      role: 'guru',
+      status: 'pending',
+    });
+    await seedUser('admin-pulang', {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminBypassDb = ctx.firestore();
+      await setDoc(doc(adminBypassDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Dewi Lestari, S.Pd.',
+        email: 'dewi@example.com',
+        tanggal: todayWita,
+        waktuDatang: Timestamp.fromMillis(Date.now() - 60000),
+      });
+      await setDoc(doc(adminBypassDb, 'absensi', yesterdayAbsenId), {
+        uid,
+        namaLengkap: 'Dewi Lestari, S.Pd.',
+        email: 'dewi@example.com',
+        tanggal: yesterdayWita,
+        waktuDatang: Timestamp.fromMillis(Date.now() - 24 * 60 * 60 * 1000),
+      });
+      await setDoc(doc(adminBypassDb, 'absensi', `guru-pulang-pending_${todayWita}`), {
+        uid: 'guru-pulang-pending',
+        namaLengkap: 'Guru Pending, S.Pd.',
+        email: 'pendingpulang@example.com',
+        tanggal: todayWita,
+        waktuDatang: Timestamp.fromMillis(Date.now() - 60000),
+      });
+      await setDoc(doc(adminBypassDb, 'absensi', `admin-pulang_${todayWita}`), {
+        uid: 'admin-pulang',
+        namaLengkap: 'Admin Utama',
+        email: ADMIN_EMAIL,
+        tanggal: todayWita,
+        waktuDatang: Timestamp.fromMillis(Date.now() - 60000),
+      });
+    });
+
+    const db = testEnv
+      .authenticatedContext(uid, {
+        email: 'dewi@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // 1. Guru lain ditolak update waktuPulang milik Dewi
+    const otherDb = testEnv
+      .authenticatedContext('guru-pulang-lain', {
+        email: 'gurulain@example.com',
+        email_verified: true,
+      })
+      .firestore();
+    await assertFails(
+      updateDoc(doc(otherDb, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    // 2. Akun pending & admin ditolak update waktuPulang
+    const pendingDb = testEnv
+      .authenticatedContext('guru-pulang-pending', {
+        email: 'pendingpulang@example.com',
+        email_verified: true,
+      })
+      .firestore();
+    await assertFails(
+      updateDoc(doc(pendingDb, 'absensi', `guru-pulang-pending_${todayWita}`), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    const adminDb = testEnv
+      .authenticatedContext('admin-pulang', {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    await assertFails(
+      updateDoc(doc(adminDb, 'absensi', `admin-pulang_${todayWita}`), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    // 3. Jam HP palsu, field tambahan, dan ubah field lain bersama waktuPulang ditolak
+    await assertFails(
+      updateDoc(doc(db, 'absensi', absenId), {
+        waktuPulang: Timestamp.fromMillis(Date.now() - 5000),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+        catatan: 'Pulang cepat',
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(db, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+        namaLengkap: 'Nama Diubah',
+      }),
+    );
+
+    // 4. Mengisi waktuPulang pada dokumen hari kemarin (lewat tengah malam WITA) ditolak
+    await assertFails(
+      updateDoc(doc(db, 'absensi', yesterdayAbsenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    // 5. Absen pulang sah pada hari WITA yang sama diterima
+    await assertSucceeds(
+      updateDoc(doc(db, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    // 6. Mengubah / mengisi ulang waktuPulang untuk kedua kalinya ditolak
+    await assertFails(
+      updateDoc(doc(db, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
   });
 });

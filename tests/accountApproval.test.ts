@@ -25,6 +25,7 @@ import {
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
+  mapAbsenSnapshotData,
 } from '../src/services/absensiHelpers.ts';
 
 test('normalizeAccountStatus mendukung status baru, variasi huruf, dan data lama', () => {
@@ -205,6 +206,7 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.ok(blueprint.firestore['/statusHistory/{historyId}']);
   assert.ok(blueprint.firestore['/absensi/{absenId}']);
   assert.ok(blueprint.firestore['/admins/{adminId}']);
+  assert.ok(blueprint.entities.AbsensiDatang.properties.waktuPulang);
 
   // Catch-all default deny
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
@@ -262,7 +264,10 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /incoming\(\)\.waktuDatang == request\.time/);
   assert.match(rulesText, /data\.role == 'guru'/);
   assert.match(rulesText, /data\.status == 'active'/);
-  assert.match(rulesText, /match \/absensi\/\{absenId\}[\s\S]*allow update, delete:\s*if false;/);
+  assert.match(
+    rulesText,
+    /match \/absensi\/\{absenId\}[\s\S]*allow update:[\s\S]*!?\('waktuPulang' in existing\(\)\)[\s\S]*affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)[\s\S]*incoming\(\)\.waktuPulang == request\.time[\s\S]*allow delete:\s*if false;/,
+  );
   assert.match(rulesText, /match \/admins\/\{adminId\}\s*\{\s*allow read, write: if false;/);
 });
 
@@ -279,7 +284,8 @@ test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-M
 
   const getSection = absensiBlock.match(/allow get:[\s\S]*?allow list:/)?.[0] ?? '';
   const listSection = absensiBlock.match(/allow list:[\s\S]*?allow create:/)?.[0] ?? '';
-  const createSection = absensiBlock.match(/allow create:[\s\S]*?allow update, delete:/)?.[0] ?? '';
+  const createSection = absensiBlock.match(/allow create:[\s\S]*?allow update:/)?.[0] ?? '';
+  const updateSection = absensiBlock.match(/allow update:[\s\S]*?allow delete:/)?.[0] ?? '';
 
   // allow get tidak boleh memakai resource.data agar dokumen belum ada tidak error
   assert.match(getSection, /isVerifiedUser\(\)/);
@@ -296,6 +302,23 @@ test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-M
   // allow create tetap mewajibkan guru active
   assert.match(createSection, /data\.role == 'guru'/);
   assert.match(createSection, /data\.status == 'active'/);
+
+  // allow update mewajibkan 9 syarat ketat Absen Pulang & allow delete ditolak
+  assert.match(updateSection, /isVerifiedUser\(\)/);
+  assert.match(updateSection, /isValidId\(absenId\)/);
+  assert.match(updateSection, /existing\(\)\.uid == request\.auth\.uid/);
+  assert.match(updateSection, /data\.role == 'guru'/);
+  assert.match(updateSection, /data\.status == 'active'/);
+  assert.match(updateSection, /!\('waktuPulang' in existing\(\)\)/);
+  assert.match(updateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)/);
+  assert.match(updateSection, /incoming\(\)\.waktuPulang == request\.time/);
+  assert.match(updateSection, /existing\(\)\.tanggal == formatWitaDate\(request\.time \+ duration\.value\(8, 'h'\)\)/);
+  assert.match(updateSection, /request\.time >= existing\(\)\.waktuDatang/);
+  assert.match(
+    updateSection,
+    /incoming\(\)\.keys\(\)\.hasOnly\(\[\s*'uid',\s*'namaLengkap',\s*'email',\s*'tanggal',\s*'waktuDatang',\s*'waktuPulang'\s*\]\)/,
+  );
+  assert.match(absensiBlock, /allow delete:\s*if false;/);
   assert.doesNotMatch(absensiBlock, /isPrimaryAdmin\(/);
 
   // Simulasi matriks evaluasi allow get (tanpa bergantung pada ada/tidaknya dokumen)
@@ -366,7 +389,7 @@ test('chunkArray memecah operasi hapus per 500 sesuai batas batch Firestore', ()
   assert.equal(chunks[2].length, 1);
 });
 
-test('absensiHelpers menghitung tanggal YYYY-MM-DD dan jam HH.MM zona WITA dengan tepat', () => {
+test('absensiHelpers menghitung tanggal YYYY-MM-DD, jam HH.MM WITA, dan memetakan waktuPulang dengan tepat', () => {
   // 2026-12-03 15:59:00 UTC == 2026-12-03 23:59:00 WITA
   const beforeWitaMidnight = new Date('2026-12-03T15:59:00.000Z');
   assert.equal(formatWitaDateKey(beforeWitaMidnight), '2026-12-03');
@@ -381,5 +404,25 @@ test('absensiHelpers menghitung tanggal YYYY-MM-DD dan jam HH.MM zona WITA denga
   assert.equal(buildAbsenDocId('guru123', '2026-12-03'), 'guru123_2026-12-03');
   const label = formatWitaTanggalLengkap(new Date('2026-12-03T01:00:00.000Z'));
   assert.match(label, /Kamis, 3 Desember 2026/);
+
+  // Mapping snapshot dengan dan tanpa waktuPulang
+  const datangOnly = mapAbsenSnapshotData('guru123_2026-12-03', {
+    uid: 'guru123',
+    namaLengkap: 'Ahmad Fauzi, S.Pd.',
+    email: 'ahmad@example.com',
+    tanggal: '2026-12-03',
+    waktuDatang: beforeWitaMidnight,
+  });
+  assert.equal(datangOnly.waktuPulang, undefined);
+
+  const datangDanPulang = mapAbsenSnapshotData('guru123_2026-12-03', {
+    uid: 'guru123',
+    namaLengkap: 'Ahmad Fauzi, S.Pd.',
+    email: 'ahmad@example.com',
+    tanggal: '2026-12-03',
+    waktuDatang: beforeWitaMidnight,
+    waktuPulang: afterWitaMidnight,
+  });
+  assert.equal(formatWitaJamMenit(datangDanPulang.waktuPulang), '00.05 WITA');
 });
 

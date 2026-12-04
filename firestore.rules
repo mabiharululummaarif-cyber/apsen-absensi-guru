@@ -453,7 +453,30 @@ service cloud.firestore {
         && incoming().namaLengkap == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.namaLengkap
         && incoming().email == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email;
 
-      allow update, delete: if false;
+      // Guru berstatus active dapat mencatat waktuPulang sekali pada dokumen absensi hari yang sama
+      allow update: if isVerifiedUser()
+        && isValidId(absenId)
+        && absenId.size() > request.auth.uid.size()
+        && absenId[0:request.auth.uid.size() + 1] == request.auth.uid + '_'
+        && existing().uid == request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && !('waktuPulang' in existing())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['waktuPulang'])
+        && incoming().waktuPulang == request.time
+        && existing().tanggal == formatWitaDate(request.time + duration.value(8, 'h'))
+        && request.time >= existing().waktuDatang
+        && incoming().keys().hasOnly([
+          'uid',
+          'namaLengkap',
+          'email',
+          'tanggal',
+          'waktuDatang',
+          'waktuPulang'
+        ]);
+
+      allow delete: if false;
     }
 
     // Koleksi /admins dikunci penuh karena penetapan admin utama memakai token Google terverifikasi

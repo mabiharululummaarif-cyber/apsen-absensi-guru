@@ -9,6 +9,7 @@ export interface AbsenDatangRecord {
   email: string;
   tanggal: string;
   waktuDatang?: unknown;
+  waktuPulang?: unknown;
 }
 
 export function formatWitaDateKey(value: Date | number = new Date()): string {
@@ -54,6 +55,7 @@ export function mapAbsenSnapshotData(
     email: typeof data.email === 'string' ? data.email : '',
     tanggal: typeof data.tanggal === 'string' ? data.tanggal : '',
     waktuDatang: data.waktuDatang,
+    waktuPulang: data.waktuPulang,
   };
 }
 
