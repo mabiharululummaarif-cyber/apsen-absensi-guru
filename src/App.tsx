@@ -83,6 +83,7 @@ export default function App() {
   const [redirectAuthError, setRedirectAuthError] =
     useState<LoginErrorInfo | null>(null);
   const [hasPendingRedirectOnBoot] = useState(() => hasRedirectAuthPending());
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const syncedAdminUidRef = useRef<string | null>(null);
   const adminSetupInFlightRef = useRef(false);
 
@@ -117,6 +118,7 @@ export default function App() {
 
         setUser(currentUser);
         setIsAuthReady(true);
+        setIsSigningOut(false);
 
         if (!currentUser) {
           setProfile(null);
@@ -142,7 +144,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!isAuthReady || !user) return;
+    if (!isAuthReady || !user || isSigningOut) return;
 
     let isCancelled = false;
     let unsubscribeLegacy: (() => void) | null = null;
@@ -203,7 +205,7 @@ export default function App() {
                   }
                 },
                 (legacyError) => {
-                  if (isCancelled) return;
+                  if (isCancelled || !auth.currentUser) return;
                   const code =
                     typeof legacyError === 'object' &&
                     legacyError !== null &&
@@ -248,7 +250,7 @@ export default function App() {
         }
       },
       (error) => {
-        if (isCancelled) return;
+        if (isCancelled || !auth.currentUser) return;
         setIsProfileLoading(false);
         setProfileError(
           'Gagal memuat profil akun dari server. Periksa koneksi internet lalu coba lagi.',
@@ -268,7 +270,7 @@ export default function App() {
         unsubscribeLegacy();
       }
     };
-  }, [isAuthReady, user, retryCount]);
+  }, [isAuthReady, user, retryCount, isSigningOut]);
 
   useEffect(() => {
     if (!isAuthReady || !user || !profile || adminSetupError) return;
@@ -336,12 +338,24 @@ export default function App() {
   ]);
 
   const handleLogout = async () => {
+    setIsSigningOut(true);
     syncedAdminUidRef.current = null;
     adminSetupInFlightRef.current = false;
     setAdminSetupError('');
     setRedirectAuthError(null);
     consumeRedirectAuthPending();
-    await signOut(auth);
+
+    // Hentikan seluruh listener Firestore aktif terlebih dahulu sebelum signOut menghapus kredensial
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 50);
+    });
+
+    try {
+      await signOut(auth);
+    } catch (error) {
+      setIsSigningOut(false);
+      throw error;
+    }
   };
 
   // Dokumen profil yang sudah ada di Firestore tidak boleh dianggap belum terdaftar meskipun namaLengkap belum terisi
@@ -492,6 +506,7 @@ export default function App() {
             >
               <AdminAccountManagementPage
                 adminProfile={profile!}
+                isSessionActive={Boolean(user) && !isSigningOut}
                 onLogout={handleLogout}
               />
             </motion.div>
@@ -539,6 +554,7 @@ export default function App() {
             >
               <Dashboard
                 profile={resolvedTeacherProfile!}
+                isSessionActive={Boolean(user) && !isSigningOut}
                 onLogout={handleLogout}
               />
             </motion.div>

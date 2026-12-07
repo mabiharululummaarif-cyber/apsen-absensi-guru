@@ -26,13 +26,19 @@ import {
 import {
   ABSENSI_LOG_REASON_MAX_LENGTH,
   ABSENSI_LOG_REASON_MIN_LENGTH,
+  ABSEN_GPS_TIMEOUT_MS,
+  MAX_ABSEN_GPS_ACCURACY_METER,
   buildAbsenDocId,
   buildAbsenDocSignature,
   buildAbsensiLogId,
+  calculateEquirectangularDistanceMeters,
+  evaluateAbsenLocationCheck,
+  extractAbsenLokasi,
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
   getAbsensiCorrectionLabel,
+  mapAbsenGeolocationErrorMessage,
   mapAbsenSnapshotData,
   mapAbsensiLogSnapshotData,
   validateAbsensiCorrectionReason,
@@ -43,6 +49,25 @@ import {
   formatWitaDateKeyToLongLabel,
   getYesterdayWitaDateKey,
 } from '../src/services/absensiRecapHelpers.ts';
+import {
+  DEFAULT_RADIUS_METER,
+  GPS_TIMEOUT_MS,
+  MAX_GPS_ACCURACY_METER,
+  MAX_RADIUS_METER,
+  MIN_RADIUS_METER,
+  POOR_GPS_ACCURACY_WARNING,
+  SCHOOL_LOCATION_CONFIRMATION_MESSAGE,
+  buildGoogleMapsLocationUrl,
+  formatAccuracyMeters,
+  formatCoordinate6,
+  formatWitaDateTimeLabel,
+  isGpsAccuracyAcceptable,
+  mapGeolocationErrorMessage,
+  mapSchoolLocationSnapshotData,
+  parseRadiusMeterInput,
+  validateSchoolCoordinates,
+  validateSchoolRadius,
+} from '../src/services/schoolLocationHelpers.ts';
 
 test('normalizeAccountStatus mendukung status baru, variasi huruf, dan data lama', () => {
   assert.equal(normalizeAccountStatus('pending'), 'pending');
@@ -223,8 +248,10 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.ok(blueprint.firestore['/absensi/{absenId}']);
   assert.ok(blueprint.firestore['/absensiLog/{logId}']);
   assert.ok(blueprint.firestore['/admins/{adminId}']);
+  assert.ok(blueprint.firestore['/pengaturan/{docId}']);
   assert.ok(blueprint.entities.AbsensiDatang.properties.waktuPulang);
   assert.ok(blueprint.entities.AbsensiLogEntry);
+  assert.ok(blueprint.entities.LokasiSekolah);
 
   // Catch-all default deny
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
@@ -298,7 +325,7 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /data\.status == 'active'/);
   assert.match(
     rulesText,
-    /match \/absensi\/\{absenId\}[\s\S]*allow update:[\s\S]*!?\('waktuPulang' in existing\(\)\)[\s\S]*affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)[\s\S]*incoming\(\)\.waktuPulang == request\.time/,
+    /match \/absensi\/\{absenId\}[\s\S]*allow update:[\s\S]*!?\('waktuPulang' in existing\(\)\)[\s\S]*affectedKeys\(\)\.hasOnly\(\['waktuPulang', 'lokasiPulang'\]\)[\s\S]*incoming\(\)\.waktuPulang == request\.time/,
   );
   assert.match(rulesText, /match \/absensiLog\/\{logId\}/);
   assert.match(
@@ -361,16 +388,21 @@ test('matriks baca & koreksi /absensi serta /absensiLog: aturan guru tetap utuh,
   assert.match(guruUpdateSection, /data\.role == 'guru'/);
   assert.match(guruUpdateSection, /data\.status == 'active'/);
   assert.match(guruUpdateSection, /!\('waktuPulang' in existing\(\)\)/);
-  assert.match(guruUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)/);
+  assert.match(guruUpdateSection, /!\('lokasiPulang' in existing\(\)\)/);
+  assert.match(guruUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAll\(\['waktuPulang', 'lokasiPulang'\]\)/);
+  assert.match(guruUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang', 'lokasiPulang'\]\)/);
   assert.match(guruUpdateSection, /incoming\(\)\.waktuPulang == request\.time/);
+  assert.match(guruUpdateSection, /isValidAbsensiLokasi\(incoming\(\)\.lokasiPulang\)/);
+  assert.match(guruUpdateSection, /isWithinSchoolRadius\(incoming\(\)\.lokasiPulang\)/);
   assert.match(guruUpdateSection, /existing\(\)\.tanggal == formatWitaDate\(request\.time \+ duration\.value\(8, 'h'\)\)/);
   assert.match(guruUpdateSection, /request\.time >= existing\(\)\.waktuDatang/);
 
-  // allow update admin hanya boleh menghapus field waktuPulang dan wajib atomik dengan /absensiLog (_p_)
+  // allow update admin hanya boleh menghapus field waktuPulang & lokasiPulang dan wajib atomik dengan /absensiLog (_p_)
   assert.match(adminUpdateSection, /isPrimaryAdmin\(\)/);
   assert.match(adminUpdateSection, /isValidAbsensi\(incoming\(\)\)/);
   assert.match(adminUpdateSection, /!\('waktuPulang' in incoming\(\)\)/);
-  assert.match(adminUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)/);
+  assert.match(adminUpdateSection, /!\('lokasiPulang' in incoming\(\)\)/);
+  assert.match(adminUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang', 'lokasiPulang'\]\)/);
   assert.match(adminUpdateSection, /absenId \+ '_p_' \+ string\(existing\(\)\.waktuPulang\.toMillis\(\)\)/);
   assert.match(adminUpdateSection, /\.data\.jenis == 'hapus_jam_pulang'/);
 
@@ -917,4 +949,407 @@ test('Koreksi Absen admin: ID deterministik absensiLog, validasi alasan 3-500 ka
   assert.match(recapServiceSource, /absensiLog/);
 });
 
+test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan aturan /pengaturan/lokasiSekolah', () => {
+  assert.equal(DEFAULT_RADIUS_METER, 150);
+  assert.equal(MIN_RADIUS_METER, 50);
+  assert.equal(MAX_RADIUS_METER, 500);
+  assert.equal(MAX_GPS_ACCURACY_METER, 50);
+  assert.equal(GPS_TIMEOUT_MS, 20000);
+
+  // Validasi koordinat & radius
+  assert.equal(validateSchoolCoordinates(-8.583069, 116.116543), '');
+  assert.ok(validateSchoolCoordinates(-91, 116) !== '');
+  assert.ok(validateSchoolCoordinates(-8.5, 181) !== '');
+  assert.ok(validateSchoolCoordinates(Number.NaN, 116) !== '');
+
+  assert.equal(parseRadiusMeterInput(' 150 '), 150);
+  assert.equal(parseRadiusMeterInput(''), null);
+  assert.equal(validateSchoolRadius(50), '');
+  assert.equal(validateSchoolRadius(150), '');
+  assert.equal(validateSchoolRadius(500), '');
+  assert.ok(validateSchoolRadius(49) !== '');
+  assert.ok(validateSchoolRadius(501) !== '');
+
+  // Validasi akurasi GPS <= 50m
+  assert.equal(isGpsAccuracyAcceptable(0), true);
+  assert.equal(isGpsAccuracyAcceptable(24.8), true);
+  assert.equal(isGpsAccuracyAcceptable(50), true);
+  assert.equal(isGpsAccuracyAcceptable(50.1), false);
+  assert.equal(isGpsAccuracyAcceptable(-1), false);
+  assert.equal(isGpsAccuracyAcceptable(Number.NaN), false);
+
+  // Format koordinat 6 desimal, tautan Maps, akurasi, dan waktu WITA
+  assert.equal(formatCoordinate6(-8.5830694), '-8.583069');
+  assert.equal(formatAccuracyMeters(18.6), '19 meter');
+  assert.equal(
+    buildGoogleMapsLocationUrl(-8.5830694, 116.1165432),
+    'https://www.google.com/maps?q=-8.583069,116.116543',
+  );
+  const witaLabel = formatWitaDateTimeLabel(
+    new Date('2026-12-07T11:30:00.000Z'),
+  );
+  assert.match(witaLabel, /WITA$/);
+  assert.match(witaLabel, /19[.:]30/);
+
+  // Pesan error geolocation ramah tanpa detail teknis
+  for (const code of [1, 2, 3, undefined]) {
+    const msg = mapGeolocationErrorMessage(code);
+    assert.ok(msg.length > 10);
+    assert.doesNotMatch(msg, /PERMISSION_DENIED|TIMEOUT|GeolocationPositionError/);
+  }
+
+  // Mapping snapshot lokasiSekolah
+  const validMapped = mapSchoolLocationSnapshotData('lokasiSekolah', {
+    lat: -8.583069,
+    lng: 116.116543,
+    radiusMeter: 150,
+    diaturOlehUid: 'admin-1',
+    diaturOlehEmail: PRIMARY_ADMIN_EMAIL,
+    diaturPada: new Date('2026-12-07T02:00:00.000Z'),
+  });
+  assert.ok(validMapped);
+  assert.equal(validMapped.radiusMeter, 150);
+  assert.equal(
+    mapSchoolLocationSnapshotData('lokasiSekolah', {
+      lat: -99,
+      lng: 116,
+      radiusMeter: 150,
+    }),
+    null,
+  );
+
+  // Verifikasi komponen UI & service
+  const adminPageSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminAccountManagementPage.tsx'),
+    'utf8',
+  );
+  const settingsTabSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminSettingsTab.tsx'),
+    'utf8',
+  );
+  const schoolLocationServiceSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/schoolLocation.ts'),
+    'utf8',
+  );
+  const dashboardSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Dashboard.tsx'),
+    'utf8',
+  );
+  const absensiServiceSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/absensi.ts'),
+    'utf8',
+  );
+  const rulesText = fs.readFileSync(
+    path.resolve(process.cwd(), 'firestore.rules'),
+    'utf8',
+  );
+
+  // Tab Pengaturan di samping Akun Guru & Absensi
+  assert.match(adminPageSource, /<span>Pengaturan<\/span>/);
+  assert.match(adminPageSource, /AdminSettingsTab/);
+
+  // Kartu Lokasi Sekolah & alur UI lengkap
+  assert.match(settingsTabSource, /Lokasi Sekolah/);
+  assert.match(settingsTabSource, /Lokasi sekolah belum diatur\./);
+  assert.match(settingsTabSource, /Lihat di Google Maps/);
+  assert.match(settingsTabSource, /target="_blank"/);
+  assert.match(settingsTabSource, /Gunakan lokasi saya sekarang/);
+  assert.match(settingsTabSource, /POOR_GPS_ACCURACY_WARNING/);
+  assert.equal(
+    POOR_GPS_ACCURACY_WARNING,
+    'Akurasi kurang baik. Coba di luar ruangan lalu ulangi.',
+  );
+  assert.match(settingsTabSource, /Radius \(meter\)/);
+  assert.match(settingsTabSource, /Simpan Lokasi Sekolah/);
+  assert.match(settingsTabSource, /SCHOOL_LOCATION_CONFIRMATION_MESSAGE/);
+  assert.equal(
+    SCHOOL_LOCATION_CONFIRMATION_MESSAGE,
+    'Lokasi ini akan menjadi acuan absen guru. Pastikan Anda sedang berada di sekolah. Lanjutkan?',
+  );
+  assert.match(settingsTabSource, /Menyimpan\.\.\./);
+  assert.match(settingsTabSource, /isSavingRef\.current/);
+
+  // Konfigurasi Geolocation & tepat 6 field Firestore
+  assert.match(schoolLocationServiceSource, /enableHighAccuracy:\s*true/);
+  assert.match(schoolLocationServiceSource, /timeout:\s*GPS_TIMEOUT_MS/);
+  assert.match(schoolLocationServiceSource, /'pengaturan'|SCHOOL_LOCATION_COLLECTION/);
+  assert.match(schoolLocationServiceSource, /'lokasiSekolah'|SCHOOL_LOCATION_DOC_ID/);
+  assert.match(schoolLocationServiceSource, /diaturPada:\s*serverTimestamp\(\)/);
+
+  // Pengaturan lokasi sekolah terhubung ke cek lokasi absensi melalui service absensi, tanpa mengubah UI pengaturan admin
+  assert.match(absensiServiceSource, /lokasiSekolah|SCHOOL_LOCATION_DOC_ID/);
+  assert.doesNotMatch(dashboardSource, /schoolLocation\.ts|saveSchoolLocation/);
+
+  // Rules /pengaturan/{docId} & validator isValidLokasiSekolah
+  assert.match(rulesText, /function isValidLokasiSekolah\(data\)/);
+  assert.match(rulesText, /match \/pengaturan\/\{docId\}/);
+  const pengaturanBlock =
+    rulesText.match(/match \/pengaturan\/\{docId\}[\s\S]*$/)?.[0] ?? '';
+  assert.match(pengaturanBlock, /docId == 'lokasiSekolah'/);
+  assert.match(pengaturanBlock, /allow list:\s*if false;/);
+  assert.match(pengaturanBlock, /allow create, update:\s*if isPrimaryAdmin\(\)/);
+  assert.match(pengaturanBlock, /allow delete:\s*if false;/);
+  assert.match(pengaturanBlock, /data\.status == 'active'/);
+});
+
+test('Penghentian listener Firestore sebelum signOut mencegah error permission-denied saat auth null', () => {
+  const appSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/App.tsx'),
+    'utf8',
+  );
+  const adminPageSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminAccountManagementPage.tsx'),
+    'utf8',
+  );
+  const absensiTabSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminAbsensiRecapTab.tsx'),
+    'utf8',
+  );
+  const settingsTabSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminSettingsTab.tsx'),
+    'utf8',
+  );
+  const dashboardSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Dashboard.tsx'),
+    'utf8',
+  );
+
+  // App.tsx menandai isSigningOut sebelum memanggil signOut(auth) dan meneruskan isSessionActive
+  assert.match(appSource, /setIsSigningOut\(true\)/);
+  assert.match(appSource, /isSessionActive=\{Boolean\(user\) && !isSigningOut\}/);
+  assert.match(appSource, /if \(isCancelled \|\| !auth\.currentUser\) return;/);
+
+  // AdminAccountManagementPage memantau onAuthStateChanged, menahan listener saat logout, & melewati error saat !auth.currentUser
+  assert.match(adminPageSource, /onAuthStateChanged\(auth,/);
+  assert.match(adminPageSource, /const canSubscribeAdminData = isSessionActive && !isLoggingOut && hasActiveAuth;/);
+  assert.match(adminPageSource, /if \(!canSubscribeAdminData\) return;/);
+  assert.match(adminPageSource, /if \(!auth\.currentUser \|\| !canSubscribeAdminDataRef\.current\)/);
+
+  // Sub-komponen ber-listener juga berhenti berlangganan saat isSessionActive false
+  assert.match(absensiTabSource, /if \(!isSessionActive\) return;/);
+  assert.match(absensiTabSource, /if \(!isMounted \|\| !auth\.currentUser\) return;/);
+  assert.match(settingsTabSource, /if \(!isSessionActive\) return;/);
+  assert.match(settingsTabSource, /if \(!isMounted \|\| !auth\.currentUser\) return;/);
+  assert.match(dashboardSource, /if \(!isSessionActive \|\| isLoggingOut\) return;/);
+  assert.match(dashboardSource, /if \(!isMounted \|\| !auth\.currentUser\) return;/);
+});
+
+test('Cek lokasi Absen Datang & Absen Pulang: perhitungan jarak equirectangular, validasi akurasi/radius, pesan ramah, dan kompatibilitas dokumen lama', () => {
+  assert.equal(MAX_ABSEN_GPS_ACCURACY_METER, 100);
+  assert.equal(ABSEN_GPS_TIMEOUT_MS, 20000);
+
+  const schoolLat = -8.583069;
+  const schoolLng = 116.116543;
+
+  // Titik tepat sama berjarak 0 meter
+  assert.equal(
+    calculateEquirectangularDistanceMeters(schoolLat, schoolLng, schoolLat, schoolLng),
+    0,
+  );
+
+  // Sekitar +0.0009 derajat lintang ~ 100 meter (di bawah radius 150 m)
+  const dist100 = calculateEquirectangularDistanceMeters(
+    schoolLat + 0.0009,
+    schoolLng,
+    schoolLat,
+    schoolLng,
+  );
+  assert.ok(dist100 > 95 && dist100 < 105, `Harus sekitar 100 m, didapat ${dist100}`);
+
+  // Sekitar +0.002 derajat lintang ~ 222 meter (di luar radius 150 m)
+  const dist222 = calculateEquirectangularDistanceMeters(
+    schoolLat + 0.002,
+    schoolLng,
+    schoolLat,
+    schoolLng,
+  );
+  assert.ok(dist222 > 215 && dist222 < 230, `Harus sekitar 222 m, didapat ${dist222}`);
+
+  // Evaluasi valid: dalam radius dan akurasi <= 100 m
+  const okRes = evaluateAbsenLocationCheck({
+    userLat: schoolLat + 0.0005,
+    userLng: schoolLng,
+    akurasiMeter: 18,
+    schoolLat,
+    schoolLng,
+    radiusMeter: 150,
+  });
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.lokasi.akurasiMeter, 18);
+  }
+
+  // Batas tepat akurasi 100 m diterima
+  const exactAccRes = evaluateAbsenLocationCheck({
+    userLat: schoolLat,
+    userLng: schoolLng,
+    akurasiMeter: 100,
+    schoolLat,
+    schoolLng,
+    radiusMeter: 150,
+  });
+  assert.equal(exactAccRes.ok, true);
+
+  // Akurasi > 100 m ditolak dengan pesan ramah persis
+  const poorAccRes = evaluateAbsenLocationCheck({
+    userLat: schoolLat,
+    userLng: schoolLng,
+    akurasiMeter: 101,
+    schoolLat,
+    schoolLng,
+    radiusMeter: 150,
+  });
+  assert.equal(poorAccRes.ok, false);
+  if (!poorAccRes.ok) {
+    assert.equal(
+      poorAccRes.message,
+      'Sinyal lokasi kurang akurat. Coba di tempat terbuka lalu ulangi.',
+    );
+  }
+
+  // Jarak terlalu jauh ditolak dengan pesan ramah persis
+  const farRes = evaluateAbsenLocationCheck({
+    userLat: schoolLat + 0.002,
+    userLng: schoolLng,
+    akurasiMeter: 15,
+    schoolLat,
+    schoolLng,
+    radiusMeter: 150,
+  });
+  assert.equal(farRes.ok, false);
+  if (!farRes.ok) {
+    assert.match(
+      farRes.message,
+      /^Kamu berada sekitar \d+ meter dari sekolah\. Absen hanya bisa dilakukan di sekolah \(radius 150 meter\)\.$/,
+    );
+  }
+
+  // Koordinat tidak valid ditolak dengan pesan GPS ramah
+  const invalidCoordsRes = evaluateAbsenLocationCheck({
+    userLat: Number.NaN,
+    userLng: schoolLng,
+    akurasiMeter: 10,
+    schoolLat,
+    schoolLng,
+    radiusMeter: 150,
+  });
+  assert.equal(invalidCoordsRes.ok, false);
+  if (!invalidCoordsRes.ok) {
+    assert.equal(
+      invalidCoordsRes.message,
+      'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.',
+    );
+  }
+
+  // Pemetaan error geolocation API
+  assert.equal(
+    mapAbsenGeolocationErrorMessage(1),
+    'Izin lokasi dimatikan. Nyalakan izin lokasi untuk Apsen di pengaturan browser, lalu coba lagi.',
+  );
+  assert.equal(
+    mapAbsenGeolocationErrorMessage(2),
+    'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.',
+  );
+  assert.equal(
+    mapAbsenGeolocationErrorMessage(3),
+    'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.',
+  );
+
+  // Kompatibilitas dokumen absensi lama (tanpa lokasi) dan baru (dengan lokasi)
+  const legacySnap = mapAbsenSnapshotData('u1_2026-12-01', {
+    uid: 'u1',
+    namaLengkap: 'Guru Lama',
+    email: 'lama@example.com',
+    tanggal: '2026-12-01',
+    waktuDatang: { seconds: 1000, nanoseconds: 0 },
+  });
+  assert.equal(legacySnap.lokasiDatang, undefined);
+  assert.equal(legacySnap.lokasiPulang, undefined);
+
+  const validLokasi = extractAbsenLokasi({
+    lat: schoolLat,
+    lng: schoolLng,
+    akurasiMeter: 12.5,
+  });
+  assert.deepEqual(validLokasi, {
+    lat: schoolLat,
+    lng: schoolLng,
+    akurasiMeter: 12.5,
+  });
+  assert.equal(
+    extractAbsenLokasi({ lat: 95, lng: schoolLng, akurasiMeter: 10 }),
+    undefined,
+  );
+});
+
+test('Kontrak alur cek lokasi Absen Datang & Pulang pada service, Dashboard, koreksi admin, rules, blueprint, dan security_spec', () => {
+  const absensiSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/absensi.ts'),
+    'utf8',
+  );
+  const absensiRecapSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/absensiRecap.ts'),
+    'utf8',
+  );
+  const dashboardSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Dashboard.tsx'),
+    'utf8',
+  );
+  const rulesText = fs.readFileSync(
+    path.resolve(process.cwd(), 'firestore.rules'),
+    'utf8',
+  );
+  const blueprintText = fs.readFileSync(
+    path.resolve(process.cwd(), 'firebase-blueprint.json'),
+    'utf8',
+  );
+  const specText = fs.readFileSync(
+    path.resolve(process.cwd(), 'security_spec.md'),
+    'utf8',
+  );
+
+  // absensi.ts wajib membaca lokasiSekolah, memakai enableHighAccuracy/timeout 20s/maximumAge 0, dan tidak punya jalur bypass
+  assert.match(absensiSource, /verifyTeacherWithinSchoolLocation/);
+  assert.match(absensiSource, /enableHighAccuracy:\s*true/);
+  assert.match(absensiSource, /timeout:\s*ABSEN_GPS_TIMEOUT_MS/);
+  assert.match(absensiSource, /maximumAge:\s*0/);
+  assert.match(
+    absensiSource,
+    /Lokasi sekolah belum diatur oleh admin\. Hubungi admin\./,
+  );
+  assert.match(
+    absensiSource,
+    /lokasiDatang:\s*\{\s*lat:\s*lokasiDatang\.lat,\s*lng:\s*lokasiDatang\.lng,\s*akurasiMeter:\s*lokasiDatang\.akurasiMeter/,
+  );
+  assert.match(
+    absensiSource,
+    /lokasiPulang:\s*\{\s*lat:\s*lokasiPulang\.lat,\s*lng:\s*lokasiPulang\.lng,\s*akurasiMeter:\s*lokasiPulang\.akurasiMeter/,
+  );
+
+  // Dashboard menampilkan status "Mengecek lokasi..." dan menjaga tombol nonaktif selama proses lokasi
+  assert.match(dashboardSource, /Mengecek lokasi\.\.\./);
+  assert.match(dashboardSource, /AbsenLocationCheckError/);
+  assert.match(dashboardSource, /datangStage/);
+  assert.match(dashboardSource, /pulangStage/);
+
+  // Koreksi admin hapus_jam_pulang menghapus waktuPulang dan lokasiPulang sekaligus
+  assert.match(absensiRecapSource, /waktuPulang:\s*deleteField\(\)/);
+  assert.match(absensiRecapSource, /lokasiPulang:\s*deleteField\(\)/);
+
+  // Rules memuat fungsi pembantu jarak equirectangular, deret Taylor, math.sqrt, dan validasi lokasi datang/pulang
+  assert.match(rulesText, /function degToRad\(deg\)/);
+  assert.match(rulesText, /function cosTaylor\(rad\)/);
+  assert.match(rulesText, /function equirectangularDistanceMeters\(/);
+  assert.match(rulesText, /math\.sqrt\(/);
+  assert.match(rulesText, /function isValidAbsensiLokasi\(loc\)/);
+  assert.match(rulesText, /function isWithinSchoolRadius\(loc\)/);
+  assert.match(rulesText, /function absensiUnchangedExceptPulang\(preData, postData\)/);
+
+  // Blueprint dan security_spec mencantumkan lokasiDatang dan lokasiPulang
+  assert.match(blueprintText, /"lokasiDatang"/);
+  assert.match(blueprintText, /"lokasiPulang"/);
+  assert.match(specText, /lokasiDatang/);
+  assert.match(specText, /lokasiPulang/);
+  assert.match(specText, /equirectangular/i);
+});
 

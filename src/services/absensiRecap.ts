@@ -144,6 +144,7 @@ export async function correctTeacherAbsensi(params: {
   if (jenis === 'hapus_jam_pulang') {
     batch.update(absenRef, {
       waktuPulang: deleteField(),
+      lokasiPulang: deleteField(),
     });
   } else {
     batch.delete(absenRef);

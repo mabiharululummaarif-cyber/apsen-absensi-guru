@@ -184,6 +184,62 @@ service cloud.firestore {
         + padTwoDigits(witaTime.day());
     }
 
+    // Konversi sudut derajat ke radian (pi / 180)
+    function degToRad(deg) {
+      return deg * 0.017453292519943295;
+    }
+
+    // Pendekatan cos(x) dengan deret Taylor orde-6 di sekitar 0 radian:
+    // cos(x) ~= 1 - x^2/2! + x^4/4! - x^6/6! (galat sangat kecil untuk lintang wilayah Indonesia)
+    function cosTaylor(rad) {
+      return 1.0
+        - (rad * rad) / 2.0
+        + (rad * rad * rad * rad) / 24.0
+        - (rad * rad * rad * rad * rad * rad) / 720.0;
+    }
+
+    // Jarak bidang datar (proyeksi equirectangular) dalam meter antara titik guru (userLat, userLng)
+    // dan titik acuan sekolah (schoolLat, schoolLng):
+    // dx = R * (userLng - schoolLng)_rad * cos(schoolLat_rad)
+    // dy = R * (userLat - schoolLat)_rad
+    // jarak = sqrt(dx^2 + dy^2), dengan jari-jari Bumi rata-rata R = 6.371.000 meter
+    function equirectangularDistanceMeters(userLat, userLng, schoolLat, schoolLng) {
+      return math.sqrt(
+        (6371000.0 * degToRad(userLng - schoolLng) * cosTaylor(degToRad(schoolLat)))
+          * (6371000.0 * degToRad(userLng - schoolLng) * cosTaylor(degToRad(schoolLat)))
+        + (6371000.0 * degToRad(userLat - schoolLat))
+          * (6371000.0 * degToRad(userLat - schoolLat))
+      );
+    }
+
+    function isValidAbsensiLokasi(loc) {
+      return loc is map
+        && loc.keys().hasAll(['lat', 'lng', 'akurasiMeter'])
+        && loc.keys().hasOnly(['lat', 'lng', 'akurasiMeter'])
+        && loc.lat is number
+        && loc.lat >= -90
+        && loc.lat <= 90
+        && loc.lng is number
+        && loc.lng >= -180
+        && loc.lng <= 180
+        && loc.akurasiMeter is number
+        && loc.akurasiMeter >= 0
+        && loc.akurasiMeter <= 100;
+    }
+
+    function isWithinSchoolRadius(loc) {
+      return exists(/databases/$(database)/documents/pengaturan/lokasiSekolah)
+        && get(/databases/$(database)/documents/pengaturan/lokasiSekolah).data.lat is number
+        && get(/databases/$(database)/documents/pengaturan/lokasiSekolah).data.lng is number
+        && get(/databases/$(database)/documents/pengaturan/lokasiSekolah).data.radiusMeter is number
+        && equirectangularDistanceMeters(
+          loc.lat,
+          loc.lng,
+          get(/databases/$(database)/documents/pengaturan/lokasiSekolah).data.lat,
+          get(/databases/$(database)/documents/pengaturan/lokasiSekolah).data.lng
+        ) <= get(/databases/$(database)/documents/pengaturan/lokasiSekolah).data.radiusMeter;
+    }
+
     function isValidAbsensi(data) {
       return data.keys().hasAll([
           'uid',
@@ -197,7 +253,8 @@ service cloud.firestore {
           'namaLengkap',
           'email',
           'tanggal',
-          'waktuDatang'
+          'waktuDatang',
+          'lokasiDatang'
         ])
         && isValidId(data.uid)
         && data.namaLengkap is string
@@ -209,7 +266,8 @@ service cloud.firestore {
         && data.tanggal is string
         && data.tanggal.size() == 10
         && data.tanggal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && data.waktuDatang is timestamp;
+        && data.waktuDatang is timestamp
+        && (!('lokasiDatang' in data) || isValidAbsensiLokasi(data.lokasiDatang));
     }
 
     function isValidAbsensiLog(data) {
@@ -280,14 +338,53 @@ service cloud.firestore {
         && postData.email == preData.email
         && postData.tanggal == preData.tanggal
         && postData.waktuDatang == preData.waktuDatang
+        && (
+          (!('lokasiDatang' in preData) && !('lokasiDatang' in postData))
+          || ('lokasiDatang' in preData && 'lokasiDatang' in postData && postData.lokasiDatang == preData.lokasiDatang)
+        )
         && !('waktuPulang' in postData)
+        && !('lokasiPulang' in postData)
         && postData.keys().hasOnly([
           'uid',
           'namaLengkap',
           'email',
           'tanggal',
-          'waktuDatang'
+          'waktuDatang',
+          'lokasiDatang'
         ]);
+    }
+
+    function isValidLokasiSekolah(data) {
+      return data.keys().hasAll([
+          'lat',
+          'lng',
+          'radiusMeter',
+          'diaturOlehUid',
+          'diaturOlehEmail',
+          'diaturPada'
+        ])
+        && data.keys().hasOnly([
+          'lat',
+          'lng',
+          'radiusMeter',
+          'diaturOlehUid',
+          'diaturOlehEmail',
+          'diaturPada'
+        ])
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lng is number
+        && data.lng >= -180
+        && data.lng <= 180
+        && data.radiusMeter is number
+        && data.radiusMeter >= 50
+        && data.radiusMeter <= 500
+        && isValidId(data.diaturOlehUid)
+        && data.diaturOlehEmail is string
+        && data.diaturOlehEmail.size() >= 5
+        && data.diaturOlehEmail.size() <= 254
+        && data.diaturPada is timestamp;
     }
 
     match /users/{userId} {
@@ -520,7 +617,7 @@ service cloud.firestore {
       allow list: if isVerifiedUser()
         && resource.data.uid == request.auth.uid;
 
-      // Guru berstatus active dapat mencatat absen datang 1 kali per hari (WITA) dengan waktu server
+      // Guru berstatus active dapat mencatat absen datang 1 kali per hari (WITA) dengan waktu server dan lokasi di dalam radius sekolah
       allow create: if isVerifiedUser()
         && isValidId(absenId)
         && isValidAbsensi(incoming())
@@ -532,9 +629,12 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru'
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
         && incoming().namaLengkap == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.namaLengkap
-        && incoming().email == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email;
+        && incoming().email == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email
+        && 'lokasiDatang' in incoming()
+        && isValidAbsensiLokasi(incoming().lokasiDatang)
+        && isWithinSchoolRadius(incoming().lokasiDatang);
 
-      // Guru berstatus active dapat mencatat waktuPulang sekali pada dokumen absensi hari yang sama
+      // Guru berstatus active dapat mencatat waktuPulang dan lokasiPulang sekali pada dokumen absensi hari yang sama di dalam radius sekolah
       allow update: if isVerifiedUser()
         && isValidId(absenId)
         && absenId.size() > request.auth.uid.size()
@@ -544,27 +644,35 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru'
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
         && !('waktuPulang' in existing())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['waktuPulang'])
+        && !('lokasiPulang' in existing())
+        && incoming().diff(existing()).affectedKeys().hasAll(['waktuPulang', 'lokasiPulang'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['waktuPulang', 'lokasiPulang'])
         && incoming().waktuPulang == request.time
         && existing().tanggal == formatWitaDate(request.time + duration.value(8, 'h'))
         && request.time >= existing().waktuDatang
+        && 'lokasiPulang' in incoming()
+        && isValidAbsensiLokasi(incoming().lokasiPulang)
+        && isWithinSchoolRadius(incoming().lokasiPulang)
         && incoming().keys().hasOnly([
           'uid',
           'namaLengkap',
           'email',
           'tanggal',
           'waktuDatang',
-          'waktuPulang'
+          'lokasiDatang',
+          'waktuPulang',
+          'lokasiPulang'
         ]);
 
-      // Guru tetap ditolak mengubah setelah waktuPulang terisi; hanya admin utama yang dapat menghapus waktuPulang atomik dengan /absensiLog
+      // Guru tetap ditolak mengubah setelah waktuPulang terisi; hanya admin utama yang dapat menghapus waktuPulang & lokasiPulang atomik dengan /absensiLog
       allow update: if isPrimaryAdmin()
         && isValidId(absenId)
         && isValidAbsensi(incoming())
         && 'waktuPulang' in existing()
         && existing().waktuPulang is timestamp
         && !('waktuPulang' in incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['waktuPulang'])
+        && !('lokasiPulang' in incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['waktuPulang', 'lokasiPulang'])
         && existsAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis())))
         && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis()))).data.jenis == 'hapus_jam_pulang'
         && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis()))).data.absenId == absenId
@@ -630,6 +738,37 @@ service cloud.firestore {
     // Koleksi /admins dikunci penuh karena penetapan admin utama memakai token Google terverifikasi
     match /admins/{adminId} {
       allow read, write: if false;
+    }
+
+    // Koleksi /pengaturan hanya untuk dokumen tetap lokasiSekolah
+    match /pengaturan/{docId} {
+      // Admin utama atau pengguna terverifikasi berstatus 'active' persis dapat membaca lokasiSekolah
+      allow get: if isValidId(docId)
+        && docId == 'lokasiSekolah'
+        && (
+          isPrimaryAdmin()
+          || (
+            isVerifiedUser()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+          )
+        );
+
+      // Daftar koleksi pengaturan tidak dapat di-list
+      allow list: if false;
+
+      // Hanya admin utama yang dapat membuat atau memperbarui /pengaturan/lokasiSekolah
+      allow create, update: if isPrimaryAdmin()
+        && isValidId(docId)
+        && docId == 'lokasiSekolah'
+        && isValidLokasiSekolah(incoming())
+        && incoming().diaturOlehUid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().diaturOlehEmail.lower() == request.auth.token.email.lower()
+        && incoming().diaturPada == request.time;
+
+      // Pengaturan lokasi sekolah tidak dapat dihapus
+      allow delete: if false;
     }
   }
 }

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   limit,
@@ -17,6 +18,7 @@ import {
   LogOut,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -24,7 +26,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { OperationType, db, handleFirestoreError } from '../firebase';
+import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import {
   STATUS_REASON_MAX_LENGTH,
   canDeleteTeacherAccount,
@@ -44,10 +46,12 @@ import {
   type UserProfile,
 } from '../services/userProfile';
 import AdminAbsensiRecapTab from './AdminAbsensiRecapTab';
+import AdminSettingsTab from './AdminSettingsTab';
 import MadrasahLogo from './MadrasahLogo';
 
 interface AdminAccountManagementPageProps {
   adminProfile: UserProfile;
+  isSessionActive?: boolean;
   onLogout: () => Promise<void>;
 }
 
@@ -96,6 +100,7 @@ function StatusTag({ status }: { status: CanonicalAccountStatus }) {
 
 export default function AdminAccountManagementPage({
   adminProfile,
+  isSessionActive = true,
   onLogout,
 }: AdminAccountManagementPageProps) {
   const [teachers, setTeachers] = useState<UserProfile[]>([]);
@@ -106,7 +111,9 @@ export default function AdminAccountManagementPage({
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
 
-  const [mainTab, setMainTab] = useState<'akun' | 'absensi'>('akun');
+  const [mainTab, setMainTab] = useState<'akun' | 'absensi' | 'pengaturan'>(
+    'akun',
+  );
   const [activeTab, setActiveTab] = useState<AdminViewTab>('pending');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -130,8 +137,34 @@ export default function AdminAccountManagementPage({
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [hasActiveAuth, setHasActiveAuth] = useState(() =>
+    Boolean(
+      auth.currentUser &&
+        auth.currentUser.uid === adminProfile.uid &&
+        auth.currentUser.emailVerified,
+    ),
+  );
 
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setHasActiveAuth(
+        Boolean(
+          currentUser &&
+            currentUser.uid === adminProfile.uid &&
+            currentUser.emailVerified,
+        ),
+      );
+    });
+    return () => unsubscribe();
+  }, [adminProfile.uid]);
+
+  const canSubscribeAdminData = isSessionActive && !isLoggingOut && hasActiveAuth;
+  const canSubscribeAdminDataRef = useRef(canSubscribeAdminData);
+  canSubscribeAdminDataRef.current = canSubscribeAdminData;
+
+  useEffect(() => {
+    if (!canSubscribeAdminData) return;
+
     setIsTeachersLoading(true);
     setTeachersError('');
 
@@ -156,6 +189,9 @@ export default function AdminAccountManagementPage({
         setIsTeachersLoading(false);
       },
       (error) => {
+        if (!auth.currentUser || !canSubscribeAdminDataRef.current) {
+          return;
+        }
         setIsTeachersLoading(false);
         setTeachersError(
           'Gagal memuat daftar akun guru dari server. Periksa koneksi internet Anda.',
@@ -169,9 +205,11 @@ export default function AdminAccountManagementPage({
     );
 
     return () => unsubscribe();
-  }, [adminProfile.uid]);
+  }, [adminProfile.uid, canSubscribeAdminData]);
 
   useEffect(() => {
+    if (!canSubscribeAdminData) return;
+
     setIsHistoryLoading(true);
     setHistoryError('');
 
@@ -219,6 +257,9 @@ export default function AdminAccountManagementPage({
         setIsHistoryLoading(false);
       },
       (error) => {
+        if (!auth.currentUser || !canSubscribeAdminDataRef.current) {
+          return;
+        }
         setIsHistoryLoading(false);
         setHistoryError('Gagal memuat riwayat aktivitas perubahan status.');
         try {
@@ -230,7 +271,7 @@ export default function AdminAccountManagementPage({
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [canSubscribeAdminData]);
 
   useEffect(() => {
     if (!toast) return;
@@ -532,10 +573,10 @@ export default function AdminAccountManagementPage({
           </div>
         )}
 
-        {/* Menu Utama Admin: Akun Guru & Absensi */}
+        {/* Menu Utama Admin: Akun Guru, Absensi, Pengaturan */}
         <nav
           aria-label="Menu utama halaman admin"
-          className="bg-bg-surface rounded-2xl border border-border-card p-1.5 inline-flex items-center gap-1.5"
+          className="bg-bg-surface rounded-2xl border border-border-card p-1.5 inline-flex flex-wrap items-center gap-1.5"
         >
           <button
             type="button"
@@ -563,15 +604,35 @@ export default function AdminAccountManagementPage({
             <CalendarCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Absensi</span>
           </button>
+          <button
+            type="button"
+            aria-pressed={mainTab === 'pengaturan'}
+            onClick={() => setMainTab('pengaturan')}
+            className={`h-10 px-4 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              mainTab === 'pengaturan'
+                ? 'bg-primary text-on-primary'
+                : 'text-text-muted hover:text-heading hover:bg-bg-page'
+            }`}
+          >
+            <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Pengaturan</span>
+          </button>
         </nav>
 
-        {mainTab === 'absensi' ? (
+        {mainTab === 'pengaturan' ? (
+          <AdminSettingsTab
+            adminUid={adminProfile.uid}
+            adminEmail={adminProfile.email}
+            isSessionActive={canSubscribeAdminData}
+          />
+        ) : mainTab === 'absensi' ? (
           <AdminAbsensiRecapTab
             adminUid={adminProfile.uid}
             adminEmail={adminProfile.email}
             teachers={teachers}
             isTeachersLoading={isTeachersLoading}
             hasTeachersError={Boolean(teachersError)}
+            isSessionActive={canSubscribeAdminData}
           />
         ) : (
           <>

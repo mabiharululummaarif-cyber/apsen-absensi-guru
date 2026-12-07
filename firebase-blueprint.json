@@ -228,6 +228,26 @@
           "type": "string",
           "format": "date-time",
           "description": "Waktu pulang guru pada hari yang sama dari serverTimestamp() Firestore."
+        },
+        "lokasiDatang": {
+          "type": "object",
+          "description": "Koordinat dan akurasi GPS guru saat Absen Datang (dokumen lama dapat tidak memilikinya).",
+          "properties": {
+            "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+            "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+            "akurasiMeter": { "type": "number", "minimum": 0, "maximum": 100 }
+          },
+          "required": ["lat", "lng", "akurasiMeter"]
+        },
+        "lokasiPulang": {
+          "type": "object",
+          "description": "Koordinat dan akurasi GPS guru saat Absen Pulang (dokumen lama dapat tidak memilikinya).",
+          "properties": {
+            "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+            "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+            "akurasiMeter": { "type": "number", "minimum": 0, "maximum": 100 }
+          },
+          "required": ["lat", "lng", "akurasiMeter"]
         }
       },
       "required": ["uid", "namaLengkap", "email", "tanggal", "waktuDatang"]
@@ -326,6 +346,58 @@
         "dikoreksiOlehEmail",
         "dikoreksiPada"
       ]
+    },
+    "LokasiSekolah": {
+      "title": "LokasiSekolah",
+      "description": "Titik koordinat dan radius lokasi sekolah acuan absensi pada dokumen tetap /pengaturan/lokasiSekolah.",
+      "type": "object",
+      "properties": {
+        "lat": {
+          "type": "number",
+          "description": "Koordinat lintang lokasi sekolah (-90 sampai 90).",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lng": {
+          "type": "number",
+          "description": "Koordinat bujur lokasi sekolah (-180 sampai 180).",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "radiusMeter": {
+          "type": "number",
+          "description": "Radius toleransi lokasi sekolah dalam meter (50 sampai 500).",
+          "minimum": 50,
+          "maximum": 500
+        },
+        "diaturOlehUid": {
+          "type": "string",
+          "description": "UID Admin Utama yang mengatur lokasi sekolah.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "diaturOlehEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Admin Utama yang mengatur lokasi sekolah.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "diaturPada": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server Firestore saat lokasi sekolah disimpan."
+        }
+      },
+      "required": [
+        "lat",
+        "lng",
+        "radiusMeter",
+        "diaturOlehUid",
+        "diaturOlehEmail",
+        "diaturPada"
+      ]
     }
   },
   "firestore": {
@@ -358,6 +430,12 @@
         "$ref": "#/entities/AdminAccount"
       },
       "description": "Koleksi terkunci penuh (akses baca dan tulis ditolak seluruhnya oleh aturan keamanan)."
+    },
+    "/pengaturan/{docId}": {
+      "schema": {
+        "$ref": "#/entities/LokasiSekolah"
+      },
+      "description": "Dokumen tetap pengaturan/lokasiSekolah yang hanya dapat ditulis Admin Utama dan dibaca Admin Utama atau pengguna active."
     }
   }
 }

@@ -14,8 +14,9 @@ import {
   RefreshCw,
   UserCheck,
 } from 'lucide-react';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import {
+  AbsenLocationCheckError,
   buildAbsenDocId,
   buildAbsenDocSignature,
   fetchAbsenDatangFromServer,
@@ -26,6 +27,7 @@ import {
   submitAbsenDatang,
   submitAbsenPulang,
   type AbsenDatangRecord,
+  type AbsenSubmitStage,
 } from '../services/absensi';
 import { formatFirestoreDateTime, type UserProfile } from '../services/userProfile';
 import { BottomEducationScene, SkyBackdrop } from './LoginDecorations';
@@ -33,6 +35,7 @@ import MadrasahLogo from './MadrasahLogo';
 
 interface DashboardProps {
   profile: UserProfile;
+  isSessionActive?: boolean;
   onLogout: () => Promise<void>;
 }
 
@@ -49,7 +52,11 @@ const ABSEN_PULANG_ERROR_MESSAGE =
   'Absen pulang belum tersimpan. Periksa internet lalu coba lagi.';
 const NOTIFICATION_AUTO_DISMISS_MS = 5000;
 
-export default function Dashboard({ profile, onLogout }: DashboardProps) {
+export default function Dashboard({
+  profile,
+  isSessionActive = true,
+  onLogout,
+}: DashboardProps) {
   const [nowDate, setNowDate] = useState(() => new Date());
   const todayDateKey = formatWitaDateKey(nowDate);
   const todayLabel = formatWitaTanggalLengkap(nowDate);
@@ -65,10 +72,12 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const [absenCheckRetryCount, setAbsenCheckRetryCount] = useState(0);
 
   const [isSubmittingAbsen, setIsSubmittingAbsen] = useState(false);
+  const [datangStage, setDatangStage] = useState<AbsenSubmitStage | null>(null);
   const isSubmittingRef = useRef(false);
 
   const [showPulangConfirm, setShowPulangConfirm] = useState(false);
   const [isSubmittingPulang, setIsSubmittingPulang] = useState(false);
+  const [pulangStage, setPulangStage] = useState<AbsenSubmitStage | null>(null);
   const isSubmittingPulangRef = useRef(false);
 
   const [notification, setNotification] = useState<AbsenNotification | null>(
@@ -119,6 +128,8 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
   // Cek status absen datang & pulang hari ini secara real-time pada dokumen "{uid}_{tanggal}"
   useEffect(() => {
+    if (!isSessionActive || isLoggingOut) return;
+
     if (profile.role !== 'guru' || profile.status !== 'active') {
       setIsCheckingAbsen(false);
       setHasAbsenCheckError(false);
@@ -192,7 +203,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
         }
       },
       () => {
-        if (!isMounted) return;
+        if (!isMounted || !auth.currentUser) return;
         setNotification(null);
         setHasAbsenCheckError(true);
         setIsCheckingAbsen(false);
@@ -203,7 +214,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       isMounted = false;
       unsubscribe();
     };
-  }, [absenId, absenCheckRetryCount, profile.role, profile.status]);
+  }, [absenId, absenCheckRetryCount, profile.role, profile.status, isSessionActive, isLoggingOut]);
 
   const handleRetryCheckAbsen = () => {
     if (isCheckingAbsen || isSubmittingAbsen || isSubmittingPulang) return;
@@ -229,6 +240,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
     isSubmittingRef.current = true;
     setIsSubmittingAbsen(true);
+    setDatangStage('checking_location');
     setNotification(null);
 
     try {
@@ -237,6 +249,9 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
         namaLengkap: profile.namaLengkap,
         email: profile.email,
         tanggal: todayDateKey,
+        onStageChange: (stage) => {
+          setDatangStage(stage);
+        },
       });
       const savedSig = buildAbsenDocSignature(savedRecord);
       ignoreNextDocChangeSigRef.current = savedSig;
@@ -247,7 +262,15 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
         type: 'success',
         text: 'Absen datang hari ini berhasil dicatat.',
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof AbsenLocationCheckError) {
+        setNotification({
+          type: 'error',
+          text: error.message,
+        });
+        return;
+      }
+
       const latestLive = todayAbsenRef.current;
       if (latestLive?.waktuDatang) {
         setNotification({
@@ -280,6 +303,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
     } finally {
       isSubmittingRef.current = false;
       setIsSubmittingAbsen(false);
+      setDatangStage(null);
     }
   };
 
@@ -322,12 +346,16 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
     isSubmittingPulangRef.current = true;
     setShowPulangConfirm(false);
     setIsSubmittingPulang(true);
+    setPulangStage('checking_location');
     setNotification(null);
 
     try {
       const savedRecord = await submitAbsenPulang({
         uid: profile.uid,
         tanggal: todayDateKey,
+        onStageChange: (stage) => {
+          setPulangStage(stage);
+        },
       });
       const savedSig = buildAbsenDocSignature(savedRecord);
       ignoreNextDocChangeSigRef.current = savedSig;
@@ -338,7 +366,15 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
         type: 'success',
         text: 'Absen pulang hari ini berhasil dicatat.',
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof AbsenLocationCheckError) {
+        setNotification({
+          type: 'error',
+          text: error.message,
+        });
+        return;
+      }
+
       const latestLive = todayAbsenRef.current;
       if (latestLive?.waktuPulang) {
         setNotification({
@@ -371,6 +407,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
     } finally {
       isSubmittingPulangRef.current = false;
       setIsSubmittingPulang(false);
+      setPulangStage(null);
     }
   };
 
@@ -628,7 +665,11 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                     <LogIn className="w-5 h-5 shrink-0" aria-hidden="true" />
                   )}
                   <span>
-                    {isSubmittingAbsen ? 'Menyimpan...' : 'Absen Datang'}
+                    {isSubmittingAbsen
+                      ? datangStage === 'checking_location'
+                        ? 'Mengecek lokasi...'
+                        : 'Menyimpan...'
+                      : 'Absen Datang'}
                   </span>
                 </button>
 
@@ -652,7 +693,11 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                       <LogOut className="w-5 h-5 shrink-0" aria-hidden="true" />
                     )}
                     <span>
-                      {isSubmittingPulang ? 'Menyimpan...' : 'Absen Pulang'}
+                      {isSubmittingPulang
+                        ? pulangStage === 'checking_location'
+                          ? 'Mengecek lokasi...'
+                          : 'Menyimpan...'
+                        : 'Absen Pulang'}
                     </span>
                   </button>
 

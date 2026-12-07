@@ -33,6 +33,7 @@ import {
   subscribeDailyAbsensiByDate,
   type SudahAbsenRecapItem,
 } from '../services/absensiRecap';
+import { auth } from '../firebase';
 import { formatFirestoreDateTime, type UserProfile } from '../services/userProfile';
 
 interface AdminAbsensiRecapTabProps {
@@ -41,6 +42,7 @@ interface AdminAbsensiRecapTabProps {
   teachers: UserProfile[];
   isTeachersLoading: boolean;
   hasTeachersError?: boolean;
+  isSessionActive?: boolean;
 }
 
 interface CorrectionToast {
@@ -61,6 +63,7 @@ export default function AdminAbsensiRecapTab({
   teachers,
   isTeachersLoading,
   hasTeachersError = false,
+  isSessionActive = true,
 }: AdminAbsensiRecapTabProps) {
   const [todayWita, setTodayWita] = useState(() => getTodayWitaDateKey());
   const [selectedDate, setSelectedDate] = useState(() => getTodayWitaDateKey());
@@ -132,6 +135,8 @@ export default function AdminAbsensiRecapTab({
 
   // Ambil absensi harian dari Firestore (hanya where tanggal == selectedDate, limit 500)
   useEffect(() => {
+    if (!isSessionActive) return;
+
     let isMounted = true;
     let hasResolved = false;
 
@@ -160,7 +165,7 @@ export default function AdminAbsensiRecapTab({
         setIsAbsensiLoading(false);
       },
       onError: () => {
-        if (!isMounted) return;
+        if (!isMounted || !auth.currentUser) return;
         hasResolved = true;
         window.clearTimeout(timeoutId);
         setHasAbsensiError(true);
@@ -173,10 +178,12 @@ export default function AdminAbsensiRecapTab({
       window.clearTimeout(timeoutId);
       unsubscribe();
     };
-  }, [selectedDate, retryCount]);
+  }, [selectedDate, retryCount, isSessionActive]);
 
   // Ambil riwayat koreksi absensi untuk tanggal yang dipilih
   useEffect(() => {
+    if (!isSessionActive) return;
+
     let isMounted = true;
     let hasResolved = false;
 
@@ -205,7 +212,7 @@ export default function AdminAbsensiRecapTab({
         setIsLogsLoading(false);
       },
       onError: () => {
-        if (!isMounted) return;
+        if (!isMounted || !auth.currentUser) return;
         hasResolved = true;
         window.clearTimeout(timeoutId);
         setHasLogsError(true);
@@ -218,7 +225,7 @@ export default function AdminAbsensiRecapTab({
       window.clearTimeout(timeoutId);
       unsubscribe();
     };
-  }, [selectedDate, logsRetryCount]);
+  }, [selectedDate, logsRetryCount, isSessionActive]);
 
   const isSelectedDateToday = selectedDate === todayWita;
 

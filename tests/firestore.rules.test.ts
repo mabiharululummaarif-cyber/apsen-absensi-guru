@@ -29,6 +29,14 @@ import { formatWitaDateKey } from '../src/services/absensiHelpers.ts';
 
 const DEMO_PROJECT_ID = 'demo-apsen-rules-test';
 const ADMIN_EMAIL = 'mabiharululummaarif321@gmail.com';
+const DEFAULT_SCHOOL_LAT = -8.583069;
+const DEFAULT_SCHOOL_LNG = 116.116543;
+const DEFAULT_SCHOOL_RADIUS = 150;
+const VALID_ABSEN_LOKASI = {
+  lat: -8.58315,
+  lng: 116.116543,
+  akurasiMeter: 15,
+};
 
 let testEnv: RulesTestEnvironment;
 
@@ -39,6 +47,24 @@ function parseEmulatorHost(): { host: string; port: number } {
     host: host || '127.0.0.1',
     port: Number(portStr) || 8080,
   };
+}
+
+async function seedSchoolLocation(
+  lat = DEFAULT_SCHOOL_LAT,
+  lng = DEFAULT_SCHOOL_LNG,
+  radiusMeter = DEFAULT_SCHOOL_RADIUS,
+): Promise<void> {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'pengaturan', 'lokasiSekolah'), {
+      lat,
+      lng,
+      radiusMeter,
+      diaturOlehUid: 'admin-seed',
+      diaturOlehEmail: ADMIN_EMAIL,
+      diaturPada: Timestamp.now(),
+    });
+  });
 }
 
 async function seedUser(
@@ -183,6 +209,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
 
   test("guru pending, rejected, blocked, dan status lama 'aktif' ditolak membuat absensi", async () => {
     const todayWita = formatWitaDateKey(new Date());
+    await seedSchoolLocation();
     const disallowedCases = [
       { uid: 'guru-pending', email: 'pending@example.com', status: 'pending' },
       { uid: 'guru-rejected', email: 'rejected@example.com', status: 'rejected' },
@@ -212,6 +239,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
           email: item.email,
           tanggal: todayWita,
           waktuDatang: serverTimestamp(),
+          lokasiDatang: VALID_ABSEN_LOKASI,
         }),
       );
     }
@@ -223,6 +251,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     const guruUid = 'guru-target-1';
     const guruAbsenId = `${guruUid}_${todayWita}`;
 
+    await seedSchoolLocation();
     await seedUser(adminUid, {
       namaLengkap: 'Admin Utama',
       email: ADMIN_EMAIL,
@@ -269,11 +298,13 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: ADMIN_EMAIL,
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
     await assertFails(
       updateDoc(doc(adminDb, 'absensi', guruAbsenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
     await assertFails(deleteDoc(doc(adminDb, 'absensi', guruAbsenId)));
@@ -314,12 +345,13 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(getDocs(collection(db, 'absensi')));
   });
 
-  test('guru active dapat membuat absen dengan serverTimestamp & tanggal WITA yang benar, dan ditolak bila memalsukan data', async () => {
+  test('guru active dapat membuat absen dengan serverTimestamp, tanggal WITA, dan lokasi valid, serta ditolak bila memalsukan data', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const yesterdayWita = formatWitaDateKey(Date.now() - 24 * 60 * 60 * 1000);
     const uid = 'guru-create-1';
     const absenId = `${uid}_${todayWita}`;
 
+    await seedSchoolLocation();
     await seedUser(uid, {
       namaLengkap: 'Hendra Wijaya, S.Pd.',
       email: 'hendra@example.com',
@@ -342,6 +374,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'hendra@example.com',
         tanggal: yesterdayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -353,6 +386,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'hendra@example.com',
         tanggal: todayWita,
         waktuDatang: Timestamp.fromMillis(Date.now() - 60000),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -364,6 +398,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'hendra@example.com',
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
         lokasi: 'Palsu',
       }),
     );
@@ -376,6 +411,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'hendra@example.com',
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -387,6 +423,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'hendra@example.com',
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
   });
@@ -396,6 +433,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     const uid = 'guru-once-1';
     const absenId = `${uid}_${todayWita}`;
 
+    await seedSchoolLocation();
     await seedUser(uid, {
       namaLengkap: 'Nurul Hidayah, S.Pd.',
       email: 'nurul@example.com',
@@ -417,6 +455,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'nurul@example.com',
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -428,10 +467,11 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         email: 'nurul@example.com',
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
 
-    // Mengubah field selain waktuPulang dan menghapus dokumen ditolak
+    // Mengubah field selain waktuPulang/lokasiPulang dan menghapus dokumen ditolak
     await assertFails(
       updateDoc(doc(db, 'absensi', absenId), {
         namaLengkap: 'Nama Diubah',
@@ -440,13 +480,14 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(deleteDoc(doc(db, 'absensi', absenId)));
   });
 
-  test('Absen Pulang: guru active dapat mengisi waktuPulang sekali di hari WITA yang sama, dan ditolak bila melanggar syarat', async () => {
+  test('Absen Pulang: guru active dapat mengisi waktuPulang dan lokasiPulang sekali di hari WITA yang sama, termasuk pada dokumen lama, dan ditolak bila melanggar syarat', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const yesterdayWita = formatWitaDateKey(Date.now() - 24 * 60 * 60 * 1000);
     const uid = 'guru-pulang-1';
     const absenId = `${uid}_${todayWita}`;
     const yesterdayAbsenId = `${uid}_${yesterdayWita}`;
 
+    await seedSchoolLocation();
     await seedUser(uid, {
       namaLengkap: 'Dewi Lestari, S.Pd.',
       email: 'dewi@example.com',
@@ -474,6 +515,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
 
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const adminBypassDb = ctx.firestore();
+      // Dokumen tanpa lokasiDatang (kompatibilitas dokumen lama) tetap dapat diisi pulang
       await setDoc(doc(adminBypassDb, 'absensi', absenId), {
         uid,
         namaLengkap: 'Dewi Lestari, S.Pd.',
@@ -511,7 +553,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       })
       .firestore();
 
-    // 1. Guru lain ditolak update waktuPulang milik Dewi
+    // 1. Guru lain ditolak update waktuPulang & lokasiPulang milik Dewi
     const otherDb = testEnv
       .authenticatedContext('guru-pulang-lain', {
         email: 'gurulain@example.com',
@@ -521,10 +563,11 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(
       updateDoc(doc(otherDb, 'absensi', absenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
 
-    // 2. Akun pending & admin ditolak update waktuPulang
+    // 2. Akun pending & admin ditolak update waktuPulang & lokasiPulang
     const pendingDb = testEnv
       .authenticatedContext('guru-pulang-pending', {
         email: 'pendingpulang@example.com',
@@ -534,6 +577,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(
       updateDoc(doc(pendingDb, 'absensi', `guru-pulang-pending_${todayWita}`), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -546,6 +590,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(
       updateDoc(doc(adminDb, 'absensi', `admin-pulang_${todayWita}`), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -553,17 +598,20 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(
       updateDoc(doc(db, 'absensi', absenId), {
         waktuPulang: Timestamp.fromMillis(Date.now() - 5000),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
     await assertFails(
       updateDoc(doc(db, 'absensi', absenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
         catatan: 'Pulang cepat',
       }),
     );
     await assertFails(
       updateDoc(doc(db, 'absensi', absenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
         namaLengkap: 'Nama Diubah',
       }),
     );
@@ -572,6 +620,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(
       updateDoc(doc(db, 'absensi', yesterdayAbsenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -579,6 +628,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertSucceeds(
       updateDoc(doc(db, 'absensi', absenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -586,6 +636,228 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     await assertFails(
       updateDoc(doc(db, 'absensi', absenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
+      }),
+    );
+  });
+
+  test('Cek lokasi Absen Datang & Pulang: ditolak bila lokasi sekolah belum diatur, lokasi tidak ada, akurasi > 100 m, jarak terlalu jauh, atau field lokasi tambahan', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const uid = 'guru-lokasi-check';
+    const absenId = `${uid}_${todayWita}`;
+    const alreadyCheckedInUid = 'guru-lokasi-pulang-check';
+    const alreadyCheckedInId = `${alreadyCheckedInUid}_${todayWita}`;
+
+    await seedUser(uid, {
+      namaLengkap: 'Rina Marlina, S.Pd.',
+      email: 'rina@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser(alreadyCheckedInUid, {
+      namaLengkap: 'Budi Santoso, S.Pd.',
+      email: 'budi.lokasi@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const bypassDb = ctx.firestore();
+      await setDoc(doc(bypassDb, 'absensi', alreadyCheckedInId), {
+        uid: alreadyCheckedInUid,
+        namaLengkap: 'Budi Santoso, S.Pd.',
+        email: 'budi.lokasi@example.com',
+        tanggal: todayWita,
+        waktuDatang: Timestamp.fromMillis(Date.now() - 60000),
+        lokasiDatang: VALID_ABSEN_LOKASI,
+      });
+    });
+
+    const guruDb = testEnv
+      .authenticatedContext(uid, {
+        email: 'rina@example.com',
+        email_verified: true,
+      })
+      .firestore();
+    const pulangGuruDb = testEnv
+      .authenticatedContext(alreadyCheckedInUid, {
+        email: 'budi.lokasi@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // 1. Lokasi sekolah belum diatur -> Datang dan Pulang ditolak
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
+      }),
+    );
+
+    // 2. Setelah lokasi sekolah diatur (radius 150 m):
+    await seedSchoolLocation(DEFAULT_SCHOOL_LAT, DEFAULT_SCHOOL_LNG, 150);
+
+    // 2a. Datang tanpa lokasiDatang ditolak
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+
+    // 2b. Datang dengan akurasi > 100 m atau negatif ditolak
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 101,
+        },
+      }),
+    );
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: -1,
+        },
+      }),
+    );
+
+    // 2c. Datang dengan jarak terlalu jauh (~222 m > 150 m) ditolak
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT + 0.002,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 12,
+        },
+      }),
+    );
+
+    // 2d. Datang dengan field lokasi tambahan ditolak
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 12,
+          mocked: false,
+        },
+      }),
+    );
+
+    // 2e. Datang tepat batas akurasi 100 m & dalam radius 150 m diterima
+    await assertSucceeds(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT + 0.0008,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 100,
+        },
+      }),
+    );
+
+    // 3a. Pulang tanpa lokasiPulang ditolak
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    // 3b. Pulang dengan akurasi > 100 m ditolak
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 125,
+        },
+      }),
+    );
+
+    // 3c. Pulang dengan jarak terlalu jauh (> 150 m) ditolak
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: {
+          lat: DEFAULT_SCHOOL_LAT - 0.002,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 15,
+        },
+      }),
+    );
+
+    // 3d. Pulang dengan field lokasi tambahan ditolak
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 15,
+          catatan: 'tambahan',
+        },
+      }),
+    );
+
+    // 3e. Pulang mencoba mengubah lokasiDatang ditolak
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 5,
+        },
+      }),
+    );
+
+    // 3f. Pulang sah diterima
+    await assertSucceeds(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
   });
@@ -809,10 +1081,13 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
     const todayWita = formatWitaDateKey(new Date());
     const adminUid = 'admin-koreksi-1';
     const guruUid = 'guru-koreksi-1';
+    const legacyGuruUid = 'guru-koreksi-legacy';
     const absenId = `${guruUid}_${todayWita}`;
+    const legacyAbsenId = `${legacyGuruUid}_${todayWita}`;
     const waktuDatangAsal = Timestamp.fromMillis(Date.now() - 3600000);
     const waktuPulangAsal = Timestamp.fromMillis(Date.now() - 60000);
 
+    await seedSchoolLocation();
     await seedUser(adminUid, {
       namaLengkap: 'Admin Utama',
       email: ADMIN_EMAIL,
@@ -825,6 +1100,12 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
       role: 'guru',
       status: 'active',
     });
+    await seedUser(legacyGuruUid, {
+      namaLengkap: 'Guru Lama Koreksi',
+      email: 'gurulamakoreksi@example.com',
+      role: 'guru',
+      status: 'active',
+    });
 
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const bypassDb = ctx.firestore();
@@ -832,6 +1113,16 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
         uid: guruUid,
         namaLengkap: 'Ahmad Fauzi, S.Pd.',
         email: 'ahmadkoreksi@example.com',
+        tanggal: todayWita,
+        waktuDatang: waktuDatangAsal,
+        lokasiDatang: VALID_ABSEN_LOKASI,
+        waktuPulang: waktuPulangAsal,
+        lokasiPulang: VALID_ABSEN_LOKASI,
+      });
+      await setDoc(doc(bypassDb, 'absensi', legacyAbsenId), {
+        uid: legacyGuruUid,
+        namaLengkap: 'Guru Lama Koreksi',
+        email: 'gurulamakoreksi@example.com',
         tanggal: todayWita,
         waktuDatang: waktuDatangAsal,
         waktuPulang: waktuPulangAsal,
@@ -851,11 +1142,33 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
       })
       .firestore();
 
-    // 1. Koreksi hapus_jam_pulang atomik dengan ID deterministik _p_
+    // 1a. Admin ditolak menghapus waktuPulang saja tanpa menghapus lokasiPulang pada dokumen baru
     const pulangLogId = `${absenId}_p_${waktuPulangAsal.toMillis()}`;
+    const partialBatch = writeBatch(adminDb);
+    partialBatch.update(doc(adminDb, 'absensi', absenId), {
+      waktuPulang: deleteField(),
+    });
+    partialBatch.set(doc(adminDb, 'absensiLog', pulangLogId), {
+      absenId,
+      targetUid: guruUid,
+      targetName: 'Ahmad Fauzi, S.Pd.',
+      targetEmail: 'ahmadkoreksi@example.com',
+      tanggal: todayWita,
+      jenis: 'hapus_jam_pulang',
+      waktuDatangAsal,
+      waktuPulangAsal,
+      alasan: 'Mencoba hapus waktuPulang saja',
+      dikoreksiOlehUid: adminUid,
+      dikoreksiOlehEmail: ADMIN_EMAIL,
+      dikoreksiPada: serverTimestamp(),
+    });
+    await assertFails(partialBatch.commit());
+
+    // 1b. Koreksi hapus_jam_pulang atomik dengan ID deterministik _p_ (menghapus waktuPulang & lokasiPulang sekaligus)
     const batchHapusPulang = writeBatch(adminDb);
     batchHapusPulang.update(doc(adminDb, 'absensi', absenId), {
       waktuPulang: deleteField(),
+      lokasiPulang: deleteField(),
     });
     batchHapusPulang.set(doc(adminDb, 'absensiLog', pulangLogId), {
       absenId,
@@ -878,11 +1191,37 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
     );
     assert.equal(afterHapusPulangSnap.exists(), true);
     assert.equal(afterHapusPulangSnap.data()?.waktuPulang, undefined);
+    assert.equal(afterHapusPulangSnap.data()?.lokasiPulang, undefined);
+    assert.deepEqual(afterHapusPulangSnap.data()?.lokasiDatang, VALID_ABSEN_LOKASI);
 
-    // Guru dapat mencatat absen pulang lagi hari itu
+    // 1c. Koreksi hapus_jam_pulang juga kompatibel dengan dokumen lama tanpa lokasiDatang/lokasiPulang
+    const legacyPulangLogId = `${legacyAbsenId}_p_${waktuPulangAsal.toMillis()}`;
+    const legacyBatchHapusPulang = writeBatch(adminDb);
+    legacyBatchHapusPulang.update(doc(adminDb, 'absensi', legacyAbsenId), {
+      waktuPulang: deleteField(),
+      lokasiPulang: deleteField(),
+    });
+    legacyBatchHapusPulang.set(doc(adminDb, 'absensiLog', legacyPulangLogId), {
+      absenId: legacyAbsenId,
+      targetUid: legacyGuruUid,
+      targetName: 'Guru Lama Koreksi',
+      targetEmail: 'gurulamakoreksi@example.com',
+      tanggal: todayWita,
+      jenis: 'hapus_jam_pulang',
+      waktuDatangAsal,
+      waktuPulangAsal,
+      alasan: 'Koreksi jam pulang dokumen lama',
+      dikoreksiOlehUid: adminUid,
+      dikoreksiOlehEmail: ADMIN_EMAIL,
+      dikoreksiPada: serverTimestamp(),
+    });
+    await assertSucceeds(legacyBatchHapusPulang.commit());
+
+    // Guru dapat mencatat absen pulang lagi hari itu dengan lokasiPulang valid
     await assertSucceeds(
       updateDoc(doc(guruDb, 'absensi', absenId), {
         waktuPulang: serverTimestamp(),
+        lokasiPulang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -923,6 +1262,7 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
         email: 'ahmadkoreksi@example.com',
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
+        lokasiDatang: VALID_ABSEN_LOKASI,
       }),
     );
 
@@ -932,7 +1272,7 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
         query(collection(adminDb, 'absensiLog'), where('tanggal', '==', todayWita)),
       ),
     );
-    assert.equal(logsSnap.size, 2);
+    assert.equal(logsSnap.size, 3);
   });
 
   test('skenario ditolak: guru menghapus absen, admin hapus tanpa log, log alasan kosong, ubah/hapus log, admin buat absen', async () => {
@@ -1082,3 +1422,279 @@ describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/
   });
 });
 
+describe('Firestore Security Rules Runtime: Pengaturan Lokasi Sekolah /pengaturan/{docId}', () => {
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
+  });
+
+  test('admin utama dapat membuat, memperbarui, dan membaca /pengaturan/lokasiSekolah; guru active dapat membaca (get)', async () => {
+    const adminUid = 'admin-lokasi-1';
+    const guruActiveUid = 'guru-lokasi-active';
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    await seedUser(guruActiveUid, {
+      namaLengkap: 'Ahmad Fauzi, S.Pd.',
+      email: 'ahmadlokasi@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    const guruActiveDb = testEnv
+      .authenticatedContext(guruActiveUid, {
+        email: 'ahmadlokasi@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Admin create /pengaturan/lokasiSekolah dengan tepat 6 field
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // Admin dan guru berstatus 'active' dapat membaca (get) lokasiSekolah
+    const adminSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')),
+    );
+    assert.equal(adminSnap.data()?.radiusMeter, 150);
+
+    const guruSnap = await assertSucceeds(
+      getDoc(doc(guruActiveDb, 'pengaturan', 'lokasiSekolah')),
+    );
+    assert.equal(guruSnap.data()?.lat, -8.583069);
+
+    // Admin dapat memperbarui /pengaturan/lokasiSekolah
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: -8.5841,
+        lng: 116.1172,
+        radiusMeter: 200,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('skenario ditolak: list, hapus, docId lain, non-active/unverified, non-admin tulis, koordinat/radius invalid, field ekstra', async () => {
+    const adminUid = 'admin-lokasi-deny';
+    const guruActiveUid = 'guru-lokasi-active-2';
+    const guruPendingUid = 'guru-lokasi-pending';
+    const guruRejectedUid = 'guru-lokasi-rejected';
+    const guruBlockedUid = 'guru-lokasi-blocked';
+    const guruLegacyAktifUid = 'guru-lokasi-legacy';
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    await seedUser(guruActiveUid, {
+      namaLengkap: 'Guru Active',
+      email: 'active.loc@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    await seedUser(guruPendingUid, {
+      namaLengkap: 'Guru Pending',
+      email: 'pending.loc@example.com',
+      role: 'guru',
+      status: 'pending',
+    });
+    await seedUser(guruRejectedUid, {
+      namaLengkap: 'Guru Rejected',
+      email: 'rejected.loc@example.com',
+      role: 'guru',
+      status: 'rejected',
+    });
+    await seedUser(guruBlockedUid, {
+      namaLengkap: 'Guru Blocked',
+      email: 'blocked.loc@example.com',
+      role: 'guru',
+      status: 'blocked',
+    });
+    await seedUser(guruLegacyAktifUid, {
+      namaLengkap: 'Guru Legacy Aktif',
+      email: 'legacy.loc@example.com',
+      role: 'guru',
+      status: 'aktif',
+    });
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const bypassDb = ctx.firestore();
+      await setDoc(doc(bypassDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: Timestamp.now(),
+      });
+    });
+
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    const guruActiveDb = testEnv
+      .authenticatedContext(guruActiveUid, {
+        email: 'active.loc@example.com',
+        email_verified: true,
+      })
+      .firestore();
+    const unverifiedActiveDb = testEnv
+      .authenticatedContext(guruActiveUid, {
+        email: 'active.loc@example.com',
+        email_verified: false,
+      })
+      .firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    // 1. Pembacaan oleh unauth, unverified, user tanpa profil, dan status selain 'active' ditolak
+    await assertFails(getDoc(doc(unauthDb, 'pengaturan', 'lokasiSekolah')));
+    await assertFails(
+      getDoc(doc(unverifiedActiveDb, 'pengaturan', 'lokasiSekolah')),
+    );
+    const noProfileDb = testEnv
+      .authenticatedContext('tanpa-profil', {
+        email: 'noprofile@example.com',
+        email_verified: true,
+      })
+      .firestore();
+    await assertFails(getDoc(doc(noProfileDb, 'pengaturan', 'lokasiSekolah')));
+
+    for (const item of [
+      { uid: guruPendingUid, email: 'pending.loc@example.com' },
+      { uid: guruRejectedUid, email: 'rejected.loc@example.com' },
+      { uid: guruBlockedUid, email: 'blocked.loc@example.com' },
+      { uid: guruLegacyAktifUid, email: 'legacy.loc@example.com' },
+    ]) {
+      const dbCtx = testEnv
+        .authenticatedContext(item.uid, {
+          email: item.email,
+          email_verified: true,
+        })
+        .firestore();
+      await assertFails(getDoc(doc(dbCtx, 'pengaturan', 'lokasiSekolah')));
+    }
+
+    // 2. List koleksi /pengaturan ditolak untuk siapa pun termasuk admin
+    await assertFails(getDocs(collection(adminDb, 'pengaturan')));
+    await assertFails(getDocs(collection(guruActiveDb, 'pengaturan')));
+
+    // 3. Dokumen lain di /pengaturan selain 'lokasiSekolah' ditolak untuk baca & tulis
+    await assertFails(getDoc(doc(adminDb, 'pengaturan', 'lain')));
+    await assertFails(
+      setDoc(doc(adminDb, 'pengaturan', 'lain'), {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // 4. Non-admin (guru active) ditolak menulis /pengaturan/lokasiSekolah
+    await assertFails(
+      setDoc(doc(guruActiveDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: guruActiveUid,
+        diaturOlehEmail: 'active.loc@example.com',
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // 5. Validasi nilai lat, lng, radiusMeter, field ekstra, dan identitas/waktu server
+    const invalidPayloads: Record<string, unknown>[] = [
+      {
+        lat: -91,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      },
+      {
+        lat: -8.583069,
+        lng: 181,
+        radiusMeter: 150,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      },
+      {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 49,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      },
+      {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 501,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      },
+      {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        accuracyMeter: 10,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      },
+      {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: 'uid-palsu',
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      },
+      {
+        lat: -8.583069,
+        lng: 116.116543,
+        radiusMeter: 150,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: Timestamp.fromMillis(Date.now() - 60000),
+      },
+    ];
+    for (const payload of invalidPayloads) {
+      await assertFails(
+        setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), payload),
+      );
+    }
+
+    // 6. Hapus /pengaturan/lokasiSekolah ditolak bagi siapa pun termasuk admin
+    await assertFails(deleteDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')));
+    await assertFails(deleteDoc(doc(guruActiveDb, 'pengaturan', 'lokasiSekolah')));
+  });
+});

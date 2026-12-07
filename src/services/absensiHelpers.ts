@@ -2,6 +2,16 @@ import { toMillis } from './accountStatusHelpers';
 
 export const WITA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
+export const MAX_ABSEN_GPS_ACCURACY_METER = 100;
+export const ABSEN_GPS_TIMEOUT_MS = 20000;
+export const EARTH_RADIUS_METERS = 6371000;
+
+export interface AbsenLokasiRecord {
+  lat: number;
+  lng: number;
+  akurasiMeter: number;
+}
+
 export interface AbsenDatangRecord {
   id: string;
   uid: string;
@@ -10,6 +20,8 @@ export interface AbsenDatangRecord {
   tanggal: string;
   waktuDatang?: unknown;
   waktuPulang?: unknown;
+  lokasiDatang?: AbsenLokasiRecord;
+  lokasiPulang?: AbsenLokasiRecord;
 }
 
 export function formatWitaDateKey(value: Date | number = new Date()): string {
@@ -44,10 +56,41 @@ export function buildAbsenDocId(uid: string, tanggal: string): string {
   return `${uid}_${tanggal}`;
 }
 
+export function extractAbsenLokasi(raw: unknown): AbsenLokasiRecord | undefined {
+  if (typeof raw !== 'object' || raw === null) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const lat = obj.lat;
+  const lng = obj.lng;
+  const akurasiMeter = obj.akurasiMeter;
+
+  if (
+    typeof lat !== 'number' ||
+    !Number.isFinite(lat) ||
+    lat < -90 ||
+    lat > 90 ||
+    typeof lng !== 'number' ||
+    !Number.isFinite(lng) ||
+    lng < -180 ||
+    lng > 180 ||
+    typeof akurasiMeter !== 'number' ||
+    !Number.isFinite(akurasiMeter) ||
+    akurasiMeter < 0
+  ) {
+    return undefined;
+  }
+
+  return { lat, lng, akurasiMeter };
+}
+
 export function mapAbsenSnapshotData(
   id: string,
   data: Record<string, unknown>,
 ): AbsenDatangRecord {
+  const lokasiDatang = extractAbsenLokasi(data.lokasiDatang);
+  const lokasiPulang = extractAbsenLokasi(data.lokasiPulang);
+
   return {
     id,
     uid: typeof data.uid === 'string' ? data.uid : '',
@@ -56,6 +99,8 @@ export function mapAbsenSnapshotData(
     tanggal: typeof data.tanggal === 'string' ? data.tanggal : '',
     waktuDatang: data.waktuDatang,
     waktuPulang: data.waktuPulang,
+    ...(lokasiDatang ? { lokasiDatang } : {}),
+    ...(lokasiPulang ? { lokasiPulang } : {}),
   };
 }
 
@@ -144,3 +189,110 @@ export function mapAbsensiLogSnapshotData(
     dikoreksiPada: data.dikoreksiPada,
   };
 }
+
+export function calculateEquirectangularDistanceMeters(
+  userLat: number,
+  userLng: number,
+  schoolLat: number,
+  schoolLng: number,
+): number {
+  const degToRad = (deg: number) => deg * 0.017453292519943295;
+  const schoolLatRad = degToRad(schoolLat);
+  const cosLat =
+    1.0 -
+    (schoolLatRad * schoolLatRad) / 2.0 +
+    (schoolLatRad * schoolLatRad * schoolLatRad * schoolLatRad) / 24.0 -
+    (schoolLatRad *
+      schoolLatRad *
+      schoolLatRad *
+      schoolLatRad *
+      schoolLatRad *
+      schoolLatRad) /
+      720.0;
+  const dx = EARTH_RADIUS_METERS * degToRad(userLng - schoolLng) * cosLat;
+  const dy = EARTH_RADIUS_METERS * degToRad(userLat - schoolLat);
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+export type AbsenLocationCheckResult =
+  | {
+      ok: true;
+      distanceMeter: number;
+      lokasi: AbsenLokasiRecord;
+    }
+  | {
+      ok: false;
+      message: string;
+      distanceMeter?: number;
+    };
+
+export function evaluateAbsenLocationCheck(params: {
+  userLat: number;
+  userLng: number;
+  akurasiMeter: number;
+  schoolLat: number;
+  schoolLng: number;
+  radiusMeter: number;
+}): AbsenLocationCheckResult {
+  const { userLat, userLng, akurasiMeter, schoolLat, schoolLng, radiusMeter } =
+    params;
+
+  if (
+    !Number.isFinite(userLat) ||
+    userLat < -90 ||
+    userLat > 90 ||
+    !Number.isFinite(userLng) ||
+    userLng < -180 ||
+    userLng > 180
+  ) {
+    return {
+      ok: false,
+      message: 'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.',
+    };
+  }
+
+  if (
+    !Number.isFinite(akurasiMeter) ||
+    akurasiMeter < 0 ||
+    akurasiMeter > MAX_ABSEN_GPS_ACCURACY_METER
+  ) {
+    return {
+      ok: false,
+      message:
+        'Sinyal lokasi kurang akurat. Coba di tempat terbuka lalu ulangi.',
+    };
+  }
+
+  const distanceMeter = calculateEquirectangularDistanceMeters(
+    userLat,
+    userLng,
+    schoolLat,
+    schoolLng,
+  );
+
+  if (!Number.isFinite(distanceMeter) || distanceMeter > radiusMeter) {
+    return {
+      ok: false,
+      distanceMeter,
+      message: `Kamu berada sekitar ${Math.round(distanceMeter)} meter dari sekolah. Absen hanya bisa dilakukan di sekolah (radius ${Math.round(radiusMeter)} meter).`,
+    };
+  }
+
+  return {
+    ok: true,
+    distanceMeter,
+    lokasi: {
+      lat: userLat,
+      lng: userLng,
+      akurasiMeter,
+    },
+  };
+}
+
+export function mapAbsenGeolocationErrorMessage(code?: number): string {
+  if (code === 1) {
+    return 'Izin lokasi dimatikan. Nyalakan izin lokasi untuk Apsen di pengaturan browser, lalu coba lagi.';
+  }
+  return 'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.';
+}
+
