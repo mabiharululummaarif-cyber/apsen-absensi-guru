@@ -14,6 +14,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -216,7 +217,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
     }
   });
 
-  test('admin utama dapat membaca dan merekap absensi guru, tetapi tetap ditolak menulis/mengubah/menghapus absensi', async () => {
+  test('admin utama dapat membaca dan merekap absensi guru, tetapi tetap ditolak membuat absen, mengisi jam, atau menghapus tanpa log', async () => {
     const todayWita = formatWitaDateKey(new Date());
     const adminUid = 'admin-utama-1';
     const guruUid = 'guru-target-1';
@@ -798,3 +799,286 @@ describe('Firestore Security Rules Runtime: /users/{userId} - Kontrol Update Gur
     }
   });
 });
+
+describe('Firestore Security Rules Runtime: Koreksi Absensi Admin & /absensiLog/{logId}', () => {
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
+  });
+
+  test('admin utama dapat melakukan hapus_jam_pulang & hapus_absen secara atomik dengan /absensiLog, dan membaca riwayat koreksi', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const adminUid = 'admin-koreksi-1';
+    const guruUid = 'guru-koreksi-1';
+    const absenId = `${guruUid}_${todayWita}`;
+    const waktuDatangAsal = Timestamp.fromMillis(Date.now() - 3600000);
+    const waktuPulangAsal = Timestamp.fromMillis(Date.now() - 60000);
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    await seedUser(guruUid, {
+      namaLengkap: 'Ahmad Fauzi, S.Pd.',
+      email: 'ahmadkoreksi@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const bypassDb = ctx.firestore();
+      await setDoc(doc(bypassDb, 'absensi', absenId), {
+        uid: guruUid,
+        namaLengkap: 'Ahmad Fauzi, S.Pd.',
+        email: 'ahmadkoreksi@example.com',
+        tanggal: todayWita,
+        waktuDatang: waktuDatangAsal,
+        waktuPulang: waktuPulangAsal,
+      });
+    });
+
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    const guruDb = testEnv
+      .authenticatedContext(guruUid, {
+        email: 'ahmadkoreksi@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // 1. Koreksi hapus_jam_pulang atomik dengan ID deterministik _p_
+    const pulangLogId = `${absenId}_p_${waktuPulangAsal.toMillis()}`;
+    const batchHapusPulang = writeBatch(adminDb);
+    batchHapusPulang.update(doc(adminDb, 'absensi', absenId), {
+      waktuPulang: deleteField(),
+    });
+    batchHapusPulang.set(doc(adminDb, 'absensiLog', pulangLogId), {
+      absenId,
+      targetUid: guruUid,
+      targetName: 'Ahmad Fauzi, S.Pd.',
+      targetEmail: 'ahmadkoreksi@example.com',
+      tanggal: todayWita,
+      jenis: 'hapus_jam_pulang',
+      waktuDatangAsal,
+      waktuPulangAsal,
+      alasan: 'Guru keliru menekan tombol pulang lebih awal',
+      dikoreksiOlehUid: adminUid,
+      dikoreksiOlehEmail: ADMIN_EMAIL,
+      dikoreksiPada: serverTimestamp(),
+    });
+    await assertSucceeds(batchHapusPulang.commit());
+
+    const afterHapusPulangSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'absensi', absenId)),
+    );
+    assert.equal(afterHapusPulangSnap.exists(), true);
+    assert.equal(afterHapusPulangSnap.data()?.waktuPulang, undefined);
+
+    // Guru dapat mencatat absen pulang lagi hari itu
+    await assertSucceeds(
+      updateDoc(doc(guruDb, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+
+    // 2. Koreksi hapus_absen atomik dengan ID deterministik _d_ (termasuk waktuPulangAsal timestamp)
+    const reloadedSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'absensi', absenId)),
+    );
+    const latestPulangTs = reloadedSnap.data()?.waktuPulang as Timestamp;
+    const deleteLogId = `${absenId}_d_${waktuDatangAsal.toMillis()}`;
+    const batchHapusAbsen = writeBatch(adminDb);
+    batchHapusAbsen.delete(doc(adminDb, 'absensi', absenId));
+    batchHapusAbsen.set(doc(adminDb, 'absensiLog', deleteLogId), {
+      absenId,
+      targetUid: guruUid,
+      targetName: 'Ahmad Fauzi, S.Pd.',
+      targetEmail: 'ahmadkoreksi@example.com',
+      tanggal: todayWita,
+      jenis: 'hapus_absen',
+      waktuDatangAsal,
+      waktuPulangAsal: latestPulangTs,
+      alasan: 'Data uji coba absensi hari ini perlu dihapus',
+      dikoreksiOlehUid: adminUid,
+      dikoreksiOlehEmail: ADMIN_EMAIL,
+      dikoreksiPada: serverTimestamp(),
+    });
+    await assertSucceeds(batchHapusAbsen.commit());
+
+    const deletedAbsenSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'absensi', absenId)),
+    );
+    assert.equal(deletedAbsenSnap.exists(), false);
+
+    // Guru dapat absen datang lagi pada hari yang sama setelah dokumen absensinya dihapus admin
+    await assertSucceeds(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid: guruUid,
+        namaLengkap: 'Ahmad Fauzi, S.Pd.',
+        email: 'ahmadkoreksi@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+
+    // Admin dapat membaca & melist riwayat /absensiLog
+    const logsSnap = await assertSucceeds(
+      getDocs(
+        query(collection(adminDb, 'absensiLog'), where('tanggal', '==', todayWita)),
+      ),
+    );
+    assert.equal(logsSnap.size, 2);
+  });
+
+  test('skenario ditolak: guru menghapus absen, admin hapus tanpa log, log alasan kosong, ubah/hapus log, admin buat absen', async () => {
+    const todayWita = formatWitaDateKey(new Date());
+    const adminUid = 'admin-koreksi-deny';
+    const guruUid = 'guru-koreksi-deny';
+    const absenId = `${guruUid}_${todayWita}`;
+    const waktuDatangAsal = Timestamp.fromMillis(Date.now() - 3600000);
+    const waktuPulangAsal = Timestamp.fromMillis(Date.now() - 60000);
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    await seedUser(guruUid, {
+      namaLengkap: 'Siti Aminah, M.Pd.',
+      email: 'sitikoreksi@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    const existingLogId = `${absenId}_existing_log`;
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const bypassDb = ctx.firestore();
+      await setDoc(doc(bypassDb, 'absensi', absenId), {
+        uid: guruUid,
+        namaLengkap: 'Siti Aminah, M.Pd.',
+        email: 'sitikoreksi@example.com',
+        tanggal: todayWita,
+        waktuDatang: waktuDatangAsal,
+        waktuPulang: waktuPulangAsal,
+      });
+      await setDoc(doc(bypassDb, 'absensiLog', existingLogId), {
+        absenId,
+        targetUid: guruUid,
+        targetName: 'Siti Aminah, M.Pd.',
+        targetEmail: 'sitikoreksi@example.com',
+        tanggal: todayWita,
+        jenis: 'hapus_jam_pulang',
+        waktuDatangAsal,
+        waktuPulangAsal,
+        alasan: 'Catatan koreksi terdahulu',
+        dikoreksiOlehUid: adminUid,
+        dikoreksiOlehEmail: ADMIN_EMAIL,
+        dikoreksiPada: waktuPulangAsal,
+      });
+    });
+
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    const guruDb = testEnv
+      .authenticatedContext(guruUid, {
+        email: 'sitikoreksi@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // 1. Guru ditolak menghapus absensinya (baik langsung maupun mencoba menyertakan log)
+    await assertFails(deleteDoc(doc(guruDb, 'absensi', absenId)));
+    const guruDeleteBatch = writeBatch(guruDb);
+    guruDeleteBatch.delete(doc(guruDb, 'absensi', absenId));
+    guruDeleteBatch.set(
+      doc(guruDb, 'absensiLog', `${absenId}_d_${waktuDatangAsal.toMillis()}`),
+      {
+        absenId,
+        targetUid: guruUid,
+        targetName: 'Siti Aminah, M.Pd.',
+        targetEmail: 'sitikoreksi@example.com',
+        tanggal: todayWita,
+        jenis: 'hapus_absen',
+        waktuDatangAsal,
+        waktuPulangAsal,
+        alasan: 'Guru mencoba hapus sendiri',
+        dikoreksiOlehUid: guruUid,
+        dikoreksiOlehEmail: 'sitikoreksi@example.com',
+        dikoreksiPada: serverTimestamp(),
+      },
+    );
+    await assertFails(guruDeleteBatch.commit());
+
+    // 2. Admin ditolak menghapus absensi tanpa log dan menghapus jam pulang tanpa log
+    await assertFails(deleteDoc(doc(adminDb, 'absensi', absenId)));
+    await assertFails(
+      updateDoc(doc(adminDb, 'absensi', absenId), {
+        waktuPulang: deleteField(),
+      }),
+    );
+
+    // 3. Log dengan alasan kosong atau < 3 karakter ditolak
+    for (const badReason of ['', 'ab']) {
+      const badReasonBatch = writeBatch(adminDb);
+      badReasonBatch.delete(doc(adminDb, 'absensi', absenId));
+      badReasonBatch.set(
+        doc(adminDb, 'absensiLog', `${absenId}_d_${waktuDatangAsal.toMillis()}`),
+        {
+          absenId,
+          targetUid: guruUid,
+          targetName: 'Siti Aminah, M.Pd.',
+          targetEmail: 'sitikoreksi@example.com',
+          tanggal: todayWita,
+          jenis: 'hapus_absen',
+          waktuDatangAsal,
+          waktuPulangAsal,
+          alasan: badReason,
+          dikoreksiOlehUid: adminUid,
+          dikoreksiOlehEmail: ADMIN_EMAIL,
+          dikoreksiPada: serverTimestamp(),
+        },
+      );
+      await assertFails(badReasonBatch.commit());
+    }
+
+    // 4. Mengubah atau menghapus dokumen /absensiLog ditolak bagi siapa pun (termasuk admin)
+    await assertFails(
+      updateDoc(doc(adminDb, 'absensiLog', existingLogId), {
+        alasan: 'Alasan diubah diam-diam',
+      }),
+    );
+    await assertFails(deleteDoc(doc(adminDb, 'absensiLog', existingLogId)));
+    await assertFails(deleteDoc(doc(guruDb, 'absensiLog', existingLogId)));
+
+    // Guru juga ditolak membaca atau membuat /absensiLog
+    await assertFails(getDoc(doc(guruDb, 'absensiLog', existingLogId)));
+    await assertFails(getDocs(collection(guruDb, 'absensiLog')));
+
+    // 5. Admin ditolak membuat dokumen absensi atau mengisi waktuPulang guru
+    await assertFails(
+      setDoc(doc(adminDb, 'absensi', `${adminUid}_${todayWita}`), {
+        uid: adminUid,
+        namaLengkap: 'Admin Utama',
+        email: ADMIN_EMAIL,
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(adminDb, 'absensi', absenId), {
+        waktuPulang: serverTimestamp(),
+      }),
+    );
+  });
+});
+

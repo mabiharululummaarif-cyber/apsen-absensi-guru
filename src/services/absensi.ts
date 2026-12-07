@@ -1,5 +1,6 @@
 import {
   doc,
+  getDoc,
   getDocFromServer,
   serverTimestamp,
   setDoc,
@@ -27,6 +28,7 @@ export interface SubmitAbsenPulangParams {
 }
 
 const ABSEN_REQUEST_TIMEOUT_MS = 15000;
+const ABSEN_RECOVERY_TIMEOUT_MS = 8000;
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -57,6 +59,47 @@ export async function fetchAbsenDatangFromServer(
   );
 }
 
+async function resolveCommittedAbsenDoc(
+  absenId: string,
+  requirePulang: boolean,
+): Promise<AbsenDatangRecord | null> {
+  try {
+    const serverRecord = await withTimeout(
+      fetchAbsenDatangFromServer(absenId),
+      ABSEN_REQUEST_TIMEOUT_MS,
+    );
+    if (
+      serverRecord &&
+      serverRecord.waktuDatang &&
+      (!requirePulang || Boolean(serverRecord.waktuPulang))
+    ) {
+      return serverRecord;
+    }
+  } catch {
+    // Lanjut cek cache SDK setelah write berhasil diakui server
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'absensi', absenId));
+    if (snap.exists()) {
+      const mapped = mapAbsenSnapshotData(
+        snap.id,
+        snap.data() as Record<string, unknown>,
+      );
+      if (
+        mapped.waktuDatang &&
+        (!requirePulang || Boolean(mapped.waktuPulang))
+      ) {
+        return mapped;
+      }
+    }
+  } catch {
+    // Abaikan dan kembalikan null agar caller memutuskan
+  }
+
+  return null;
+}
+
 export async function submitAbsenDatang({
   uid,
   namaLengkap,
@@ -70,27 +113,38 @@ export async function submitAbsenDatang({
   const absenId = buildAbsenDocId(uid, tanggal);
   const absenRef = doc(db, 'absensi', absenId);
 
-  await withTimeout(
-    setDoc(absenRef, {
-      uid,
-      namaLengkap: namaLengkap.trim(),
-      email: email.trim(),
-      tanggal,
-      waktuDatang: serverTimestamp(),
-    }),
-    ABSEN_REQUEST_TIMEOUT_MS,
-  );
+  try {
+    await withTimeout(
+      setDoc(absenRef, {
+        uid,
+        namaLengkap: namaLengkap.trim(),
+        email: email.trim(),
+        tanggal,
+        waktuDatang: serverTimestamp(),
+      }),
+      ABSEN_REQUEST_TIMEOUT_MS,
+    );
+  } catch (writeError) {
+    try {
+      const existingServerRecord = await withTimeout(
+        fetchAbsenDatangFromServer(absenId),
+        ABSEN_RECOVERY_TIMEOUT_MS,
+      );
+      if (existingServerRecord?.waktuDatang) {
+        return existingServerRecord;
+      }
+    } catch {
+      // Tetap lempar error awal bila pembacaan server juga gagal
+    }
+    throw writeError;
+  }
 
-  const serverRecord = await withTimeout(
-    fetchAbsenDatangFromServer(absenId),
-    ABSEN_REQUEST_TIMEOUT_MS,
-  );
-
-  if (!serverRecord) {
+  const committed = await resolveCommittedAbsenDoc(absenId, false);
+  if (!committed) {
     throw new Error('ABSEN_NOT_FOUND_AFTER_WRITE');
   }
 
-  return serverRecord;
+  return committed;
 }
 
 export async function submitAbsenPulang({
@@ -104,21 +158,33 @@ export async function submitAbsenPulang({
   const absenId = buildAbsenDocId(uid, tanggal);
   const absenRef = doc(db, 'absensi', absenId);
 
-  await withTimeout(
-    updateDoc(absenRef, {
-      waktuPulang: serverTimestamp(),
-    }),
-    ABSEN_REQUEST_TIMEOUT_MS,
-  );
+  try {
+    await withTimeout(
+      updateDoc(absenRef, {
+        waktuPulang: serverTimestamp(),
+      }),
+      ABSEN_REQUEST_TIMEOUT_MS,
+    );
+  } catch (writeError) {
+    try {
+      const existingServerRecord = await withTimeout(
+        fetchAbsenDatangFromServer(absenId),
+        ABSEN_RECOVERY_TIMEOUT_MS,
+      );
+      if (existingServerRecord?.waktuPulang) {
+        return existingServerRecord;
+      }
+    } catch {
+      // Tetap lempar error awal bila pembacaan server juga gagal
+    }
+    throw writeError;
+  }
 
-  const serverRecord = await withTimeout(
-    fetchAbsenDatangFromServer(absenId),
-    ABSEN_REQUEST_TIMEOUT_MS,
-  );
-
-  if (!serverRecord || !serverRecord.waktuPulang) {
+  const committed = await resolveCommittedAbsenDoc(absenId, true);
+  if (!committed || !committed.waktuPulang) {
     throw new Error('ABSEN_PULANG_NOT_FOUND_AFTER_WRITE');
   }
 
-  return serverRecord;
+  return committed;
 }
+

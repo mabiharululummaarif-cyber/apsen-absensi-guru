@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  LogIn,
   LogOut,
   Mail,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
 import { db } from '../firebase';
 import {
   buildAbsenDocId,
+  buildAbsenDocSignature,
   fetchAbsenDatangFromServer,
   formatWitaDateKey,
   formatWitaJamMenit,
@@ -34,12 +36,18 @@ interface DashboardProps {
   onLogout: () => Promise<void>;
 }
 
+interface AbsenNotification {
+  type: 'success' | 'error';
+  text: string;
+}
+
 const ABSEN_CHECK_ERROR_MESSAGE =
   'Status absen belum bisa dicek. Periksa internet lalu coba lagi.';
 const ABSEN_SUBMIT_ERROR_MESSAGE =
   'Absen belum tersimpan. Periksa internet lalu coba lagi.';
 const ABSEN_PULANG_ERROR_MESSAGE =
   'Absen pulang belum tersimpan. Periksa internet lalu coba lagi.';
+const NOTIFICATION_AUTO_DISMISS_MS = 5000;
 
 export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const [nowDate, setNowDate] = useState(() => new Date());
@@ -48,22 +56,40 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const absenId = buildAbsenDocId(profile.uid, todayDateKey);
 
   const [todayAbsen, setTodayAbsen] = useState<AbsenDatangRecord | null>(null);
+  const todayAbsenRef = useRef<AbsenDatangRecord | null>(null);
+  const lastKnownDocSigRef = useRef<string>('init');
+  const ignoreNextDocChangeSigRef = useRef<string | null>(null);
+
   const [isCheckingAbsen, setIsCheckingAbsen] = useState(true);
   const [hasAbsenCheckError, setHasAbsenCheckError] = useState(false);
   const [absenCheckRetryCount, setAbsenCheckRetryCount] = useState(0);
+
   const [isSubmittingAbsen, setIsSubmittingAbsen] = useState(false);
-  const [absenSuccessMessage, setAbsenSuccessMessage] = useState('');
-  const [absenErrorMessage, setAbsenErrorMessage] = useState('');
   const isSubmittingRef = useRef(false);
 
   const [showPulangConfirm, setShowPulangConfirm] = useState(false);
   const [isSubmittingPulang, setIsSubmittingPulang] = useState(false);
-  const [pulangSuccessMessage, setPulangSuccessMessage] = useState('');
-  const [pulangErrorMessage, setPulangErrorMessage] = useState('');
   const isSubmittingPulangRef = useRef(false);
+
+  const [notification, setNotification] = useState<AbsenNotification | null>(
+    null,
+  );
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+
+  useEffect(() => {
+    todayAbsenRef.current = todayAbsen;
+  }, [todayAbsen]);
+
+  // Hilangkan pesan sukses/gagal otomatis setelah ~5 detik
+  useEffect(() => {
+    if (!notification) return;
+    const timer = window.setTimeout(() => {
+      setNotification(null);
+    }, NOTIFICATION_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [notification]);
 
   // Perbarui tanggal WITA secara otomatis bila halaman tetap terbuka melewati tengah malam
   useEffect(() => {
@@ -71,10 +97,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       const current = new Date();
       if (formatWitaDateKey(current) !== todayDateKey) {
         setNowDate(current);
-        setAbsenSuccessMessage('');
-        setAbsenErrorMessage('');
-        setPulangSuccessMessage('');
-        setPulangErrorMessage('');
+        setNotification(null);
         setShowPulangConfirm(false);
         setHasAbsenCheckError(false);
       }
@@ -106,12 +129,44 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
     setIsCheckingAbsen(true);
     setHasAbsenCheckError(false);
     setTodayAbsen(null);
+    todayAbsenRef.current = null;
+    lastKnownDocSigRef.current = 'init';
+    ignoreNextDocChangeSigRef.current = null;
+
+    const applySnapshotRecord = (nextRecord: AbsenDatangRecord | null) => {
+      if (!isMounted) return;
+      const nextSig = buildAbsenDocSignature(nextRecord);
+      const prevSig = lastKnownDocSigRef.current;
+
+      todayAbsenRef.current = nextRecord;
+      setTodayAbsen(nextRecord);
+      setHasAbsenCheckError(false);
+      setIsCheckingAbsen(false);
+
+      if (!nextRecord) {
+        setShowPulangConfirm(false);
+      }
+
+      if (prevSig === 'init') {
+        lastKnownDocSigRef.current = nextSig;
+        return;
+      }
+
+      if (nextSig !== prevSig) {
+        lastKnownDocSigRef.current = nextSig;
+        if (ignoreNextDocChangeSigRef.current === nextSig) {
+          ignoreNextDocChangeSigRef.current = null;
+          setNotification((prev) => (prev?.type === 'error' ? null : prev));
+        } else {
+          setNotification(null);
+        }
+      }
+    };
 
     const unsubscribe = onSnapshot(
       doc(db, 'absensi', absenId),
       (snapshot) => {
         if (!isMounted) return;
-        setHasAbsenCheckError(false);
 
         if (snapshot.exists()) {
           const rawData = snapshot.data() as Record<string, unknown>;
@@ -120,34 +175,25 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
           const hasPendingPulang = 'waktuPulang' in rawData && !mapped.waktuPulang;
 
           if (!hasPendingDatang && !hasPendingPulang) {
-            setTodayAbsen(mapped);
-            setIsCheckingAbsen(false);
+            applySnapshotRecord(mapped);
           } else {
             void fetchAbsenDatangFromServer(absenId)
               .then((serverRecord) => {
                 if (!isMounted) return;
-                if (serverRecord) {
-                  setTodayAbsen(serverRecord);
-                } else {
-                  setTodayAbsen(mapped);
-                }
-                setHasAbsenCheckError(false);
-                setIsCheckingAbsen(false);
+                applySnapshotRecord(serverRecord ?? mapped);
               })
               .catch(() => {
                 if (!isMounted) return;
-                setTodayAbsen(mapped);
-                setHasAbsenCheckError(false);
-                setIsCheckingAbsen(false);
+                applySnapshotRecord(mapped);
               });
           }
         } else {
-          setTodayAbsen(null);
-          setIsCheckingAbsen(false);
+          applySnapshotRecord(null);
         }
       },
       () => {
         if (!isMounted) return;
+        setNotification(null);
         setHasAbsenCheckError(true);
         setIsCheckingAbsen(false);
       },
@@ -162,21 +208,19 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const handleRetryCheckAbsen = () => {
     if (isCheckingAbsen || isSubmittingAbsen || isSubmittingPulang) return;
     setHasAbsenCheckError(false);
-    setAbsenErrorMessage('');
-    setAbsenSuccessMessage('');
-    setPulangErrorMessage('');
-    setPulangSuccessMessage('');
+    setNotification(null);
     setIsCheckingAbsen(true);
     setAbsenCheckRetryCount((prev) => prev + 1);
   };
 
   const handleAbsenDatang = async () => {
+    const liveAbsen = todayAbsenRef.current;
     if (
       isSubmittingRef.current ||
       isSubmittingAbsen ||
       isCheckingAbsen ||
       hasAbsenCheckError ||
-      todayAbsen ||
+      liveAbsen ||
       profile.role !== 'guru' ||
       profile.status !== 'active'
     ) {
@@ -185,8 +229,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
     isSubmittingRef.current = true;
     setIsSubmittingAbsen(true);
-    setAbsenErrorMessage('');
-    setAbsenSuccessMessage('');
+    setNotification(null);
 
     try {
       const savedRecord = await submitAbsenDatang({
@@ -195,20 +238,45 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
         email: profile.email,
         tanggal: todayDateKey,
       });
+      const savedSig = buildAbsenDocSignature(savedRecord);
+      ignoreNextDocChangeSigRef.current = savedSig;
+      lastKnownDocSigRef.current = savedSig;
+      todayAbsenRef.current = savedRecord;
       setTodayAbsen(savedRecord);
-      setAbsenSuccessMessage('Absen datang hari ini berhasil dicatat.');
+      setNotification({
+        type: 'success',
+        text: 'Absen datang hari ini berhasil dicatat.',
+      });
     } catch {
+      const latestLive = todayAbsenRef.current;
+      if (latestLive?.waktuDatang) {
+        setNotification({
+          type: 'success',
+          text: 'Absen datang hari ini berhasil dicatat.',
+        });
+        return;
+      }
       try {
         const existingServerRecord = await fetchAbsenDatangFromServer(absenId);
-        if (existingServerRecord) {
+        if (existingServerRecord?.waktuDatang) {
+          const serverSig = buildAbsenDocSignature(existingServerRecord);
+          ignoreNextDocChangeSigRef.current = serverSig;
+          lastKnownDocSigRef.current = serverSig;
+          todayAbsenRef.current = existingServerRecord;
           setTodayAbsen(existingServerRecord);
-          setAbsenSuccessMessage('Absen datang hari ini sudah tercatat.');
+          setNotification({
+            type: 'success',
+            text: 'Absen datang hari ini berhasil dicatat.',
+          });
           return;
         }
       } catch {
         // Tetap tampilkan pesan ramah tanpa rincian teknis
       }
-      setAbsenErrorMessage(ABSEN_SUBMIT_ERROR_MESSAGE);
+      setNotification({
+        type: 'error',
+        text: ABSEN_SUBMIT_ERROR_MESSAGE,
+      });
     } finally {
       isSubmittingRef.current = false;
       setIsSubmittingAbsen(false);
@@ -216,34 +284,35 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
   };
 
   const handleOpenPulangConfirm = () => {
+    const liveAbsen = todayAbsenRef.current;
     if (
       isSubmittingPulangRef.current ||
       isSubmittingPulang ||
       isSubmittingAbsen ||
       isCheckingAbsen ||
       hasAbsenCheckError ||
-      !todayAbsen ||
-      Boolean(todayAbsen.waktuPulang) ||
+      !liveAbsen ||
+      Boolean(liveAbsen.waktuPulang) ||
       profile.role !== 'guru' ||
       profile.status !== 'active'
     ) {
       return;
     }
 
-    setPulangErrorMessage('');
-    setPulangSuccessMessage('');
+    setNotification(null);
     setShowPulangConfirm(true);
   };
 
   const handleConfirmAbsenPulang = async () => {
+    const liveAbsen = todayAbsenRef.current;
     if (
       isSubmittingPulangRef.current ||
       isSubmittingPulang ||
       isSubmittingAbsen ||
       isCheckingAbsen ||
       hasAbsenCheckError ||
-      !todayAbsen ||
-      Boolean(todayAbsen.waktuPulang) ||
+      !liveAbsen ||
+      Boolean(liveAbsen.waktuPulang) ||
       profile.role !== 'guru' ||
       profile.status !== 'active'
     ) {
@@ -253,28 +322,52 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
     isSubmittingPulangRef.current = true;
     setShowPulangConfirm(false);
     setIsSubmittingPulang(true);
-    setPulangErrorMessage('');
-    setPulangSuccessMessage('');
+    setNotification(null);
 
     try {
       const savedRecord = await submitAbsenPulang({
         uid: profile.uid,
         tanggal: todayDateKey,
       });
+      const savedSig = buildAbsenDocSignature(savedRecord);
+      ignoreNextDocChangeSigRef.current = savedSig;
+      lastKnownDocSigRef.current = savedSig;
+      todayAbsenRef.current = savedRecord;
       setTodayAbsen(savedRecord);
-      setPulangSuccessMessage('Absen pulang hari ini berhasil dicatat.');
+      setNotification({
+        type: 'success',
+        text: 'Absen pulang hari ini berhasil dicatat.',
+      });
     } catch {
+      const latestLive = todayAbsenRef.current;
+      if (latestLive?.waktuPulang) {
+        setNotification({
+          type: 'success',
+          text: 'Absen pulang hari ini berhasil dicatat.',
+        });
+        return;
+      }
       try {
         const existingServerRecord = await fetchAbsenDatangFromServer(absenId);
         if (existingServerRecord?.waktuPulang) {
+          const serverSig = buildAbsenDocSignature(existingServerRecord);
+          ignoreNextDocChangeSigRef.current = serverSig;
+          lastKnownDocSigRef.current = serverSig;
+          todayAbsenRef.current = existingServerRecord;
           setTodayAbsen(existingServerRecord);
-          setPulangSuccessMessage('Absen pulang hari ini sudah tercatat.');
+          setNotification({
+            type: 'success',
+            text: 'Absen pulang hari ini berhasil dicatat.',
+          });
           return;
         }
       } catch {
         // Tetap tampilkan pesan ramah tanpa rincian teknis
       }
-      setPulangErrorMessage(ABSEN_PULANG_ERROR_MESSAGE);
+      setNotification({
+        type: 'error',
+        text: ABSEN_PULANG_ERROR_MESSAGE,
+      });
     } finally {
       isSubmittingPulangRef.current = false;
       setIsSubmittingPulang(false);
@@ -300,12 +393,15 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
   const waktuPulangLabel = todayAbsen?.waktuPulang
     ? formatWitaJamMenit(todayAbsen.waktuPulang)
     : '';
-  const hasClockedInToday = Boolean(todayAbsen);
+  const hasClockedInToday = Boolean(todayAbsen?.waktuDatang || todayAbsen);
   const hasClockedOutToday = Boolean(todayAbsen?.waktuPulang);
-  const isButtonDisabled =
+  const isAttendanceComplete = hasClockedInToday && hasClockedOutToday;
+
+  const isDatangButtonDisabled =
     isCheckingAbsen ||
     hasAbsenCheckError ||
     isSubmittingAbsen ||
+    isSubmittingPulang ||
     hasClockedInToday;
   const isPulangButtonDisabled =
     isCheckingAbsen ||
@@ -320,12 +416,12 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
       <SkyBackdrop />
 
       <div className="relative z-10 w-full max-w-[460px] mx-auto px-4 sm:px-0 pt-5 pb-6 flex-1 flex flex-col justify-center">
-        <header className="flex flex-col items-center text-center mb-5">
+        <header className="flex flex-col items-center text-center mb-5 select-none">
           <MadrasahLogo compact />
           <p className="mt-2 text-[14.5px] font-semibold text-heading tracking-tight">
             MA Biharul Ulum Ma&apos;arif
           </p>
-          <span className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-0.5 rounded-lg bg-mint text-on-mint text-[11px] font-extrabold tracking-wider">
+          <span className="inline-flex items-center gap-1.5 mt-1.5 text-[11px] font-extrabold tracking-wider text-on-mint">
             <CalendarCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>APSEN · ABSENSI GURU</span>
           </span>
@@ -333,7 +429,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
 
         <section
           aria-labelledby="dashboard-greeting"
-          className="bg-bg-surface rounded-[28px] border border-border-card px-6 py-7 sm:px-8 sm:py-8 text-center shadow-[0_4px_10px_-2px_rgba(11,42,91,0.08),0_14px_28px_-6px_rgba(30,91,216,0.16),inset_0_1px_0_rgba(255,255,255,0.95)]"
+          className="select-none bg-bg-surface rounded-[28px] border border-border-card px-5 py-6 sm:px-7 sm:py-7 text-center shadow-[0_4px_10px_-2px_rgba(11,42,91,0.08),0_14px_28px_-6px_rgba(30,91,216,0.16),inset_0_1px_0_rgba(255,255,255,0.95)]"
         >
           <div className="mx-auto w-14 h-14 rounded-2xl bg-mint text-on-mint flex items-center justify-center">
             <UserCheck className="w-7 h-7" aria-hidden="true" />
@@ -348,7 +444,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
             id="dashboard-greeting"
             className="mt-2 text-2xl sm:text-[26px] font-extrabold tracking-tight text-heading leading-snug"
           >
-            Halo, {profile.namaLengkap}
+            Halo, <span className="select-text">{profile.namaLengkap}</span>
           </h1>
 
           {/* Tanggal hari ini format Indonesia (WITA) */}
@@ -357,28 +453,26 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
             <span>{todayLabel}</span>
           </div>
 
-          {/* Area Absen Datang & Pulang */}
+          {/* Area Absensi Hari Ini */}
           <div className="mt-4 space-y-3">
-            {absenSuccessMessage && (
-              <p
-                role="status"
+            {/* Notifikasi kecil sementara di atas kartu (maksimal satu pesan) */}
+            {!hasAbsenCheckError && notification && (
+              <div
+                role={notification.type === 'error' ? 'alert' : 'status'}
                 aria-live="polite"
-                className="flex items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-mint/75 px-3.5 py-2.5 text-sm font-bold text-on-mint"
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                  notification.type === 'success'
+                    ? 'border-emerald-200 bg-mint/80 text-on-mint'
+                    : 'border-error-border bg-error-bg text-error'
+                }`}
               >
-                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{absenSuccessMessage}</span>
-              </p>
-            )}
-
-            {pulangSuccessMessage && (
-              <p
-                role="status"
-                aria-live="polite"
-                className="flex items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-mint/75 px-3.5 py-2.5 text-sm font-bold text-on-mint"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{pulangSuccessMessage}</span>
-              </p>
+                {notification.type === 'success' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{notification.text}</span>
+              </div>
             )}
 
             {hasAbsenCheckError && (
@@ -397,7 +491,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                   type="button"
                   onClick={handleRetryCheckAbsen}
                   disabled={isCheckingAbsen || isSubmittingAbsen || isSubmittingPulang}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-error-border bg-bg-surface px-4 py-1.5 text-xs font-extrabold text-heading hover:bg-bg-page transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="min-h-[44px] px-4 rounded-full border border-error-border bg-bg-surface text-xs font-extrabold text-heading inline-flex items-center justify-center gap-1.5 hover:bg-bg-page transition-colors motion-reduce:transition-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 >
                   <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Coba lagi</span>
@@ -405,129 +499,171 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
               </div>
             )}
 
-            {!hasAbsenCheckError && absenErrorMessage && (
-              <p
-                role="alert"
-                className="flex items-center justify-center gap-2 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{absenErrorMessage}</span>
-              </p>
-            )}
-
-            {!hasAbsenCheckError && pulangErrorMessage && (
-              <p
-                role="alert"
-                className="flex items-center justify-center gap-2 rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 text-sm font-semibold text-error"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{pulangErrorMessage}</span>
-              </p>
-            )}
-
-            <button
-              type="button"
-              disabled={isButtonDisabled}
-              onClick={handleAbsenDatang}
-              className={`w-full min-h-[54px] px-5 py-3 rounded-full text-[15.5px] font-extrabold tracking-wide flex items-center justify-center gap-2.5 transition-all duration-150 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary ${
-                hasClockedInToday
-                  ? 'bg-mint/85 text-on-mint border-2 border-emerald-200 cursor-default shadow-none'
-                  : isButtonDisabled
-                    ? 'bg-primary/70 text-on-primary cursor-not-allowed shadow-none'
-                    : 'bg-primary hover:bg-primary-hover text-on-primary shadow-[0_4px_0_var(--color-primary-shadow),0_8px_16px_-4px_rgba(21,63,156,0.32)] active:translate-y-[2px] active:shadow-[0_2px_0_var(--color-primary-shadow)] cursor-pointer'
-              }`}
+            {/* Satu kartu "Absensi hari ini" berisi dua blok berdampingan */}
+            <section
+              aria-labelledby="absensi-hari-ini-title"
+              className="rounded-2xl border border-border-card bg-bg-page/70 p-3.5 text-left space-y-3"
             >
-              {isCheckingAbsen || isSubmittingAbsen ? (
-                <Loader2
-                  className="w-5 h-5 animate-spin motion-safe-spin shrink-0"
-                  aria-hidden="true"
-                />
-              ) : hasClockedInToday ? (
-                <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
-              ) : (
-                <Clock className="w-5 h-5 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                {isCheckingAbsen
-                  ? 'Memeriksa absen...'
-                  : isSubmittingAbsen
-                    ? 'Menyimpan...'
-                    : hasClockedInToday
-                      ? waktuDatangLabel
-                        ? `Sudah absen datang pukul ${waktuDatangLabel}`
-                        : 'Sudah absen datang hari ini'
-                      : 'Absen Datang'}
-              </span>
-            </button>
-
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                disabled={isPulangButtonDisabled}
-                onClick={handleOpenPulangConfirm}
-                className={`w-full min-h-[52px] px-5 py-3 rounded-full text-[15px] font-extrabold tracking-wide flex items-center justify-center gap-2.5 transition-all duration-150 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary ${
-                  hasClockedOutToday
-                    ? 'bg-mint/85 text-on-mint border-2 border-emerald-200 cursor-default shadow-none'
-                    : isPulangButtonDisabled
-                      ? 'bg-bg-page text-text-muted border-2 border-border-card cursor-not-allowed opacity-75 shadow-none'
-                      : 'bg-bg-surface hover:bg-bg-page text-primary border-2 border-primary shadow-[0_3px_0_rgba(30,91,216,0.18)] active:translate-y-[1px] active:shadow-none cursor-pointer'
-                }`}
-              >
-                {isSubmittingPulang ? (
-                  <Loader2
-                    className="w-5 h-5 animate-spin motion-safe-spin shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : hasClockedOutToday ? (
-                  <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
-                ) : (
-                  <Clock className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  id="absensi-hari-ini-title"
+                  className="text-sm font-extrabold text-heading"
+                >
+                  Absensi hari ini
+                </h2>
+                {isCheckingAbsen && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-text-muted">
+                    <Loader2
+                      className="w-3.5 h-3.5 animate-spin motion-safe-spin shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>Memeriksa...</span>
+                  </span>
                 )}
-                <span>
-                  {isSubmittingPulang
-                    ? 'Menyimpan...'
-                    : hasClockedOutToday
-                      ? waktuPulangLabel
-                        ? `Sudah absen pulang pukul ${waktuPulangLabel}`
-                        : 'Sudah absen pulang hari ini'
-                      : 'Absen Pulang'}
-                </span>
-              </button>
-
-              {!isCheckingAbsen && !hasAbsenCheckError && !hasClockedInToday && (
-                <p className="text-xs font-bold text-text-muted">
-                  Absen datang dulu.
-                </p>
-              )}
-            </div>
-
-            {/* Ringkasan ringkas jam datang dan jam pulang hari ini */}
-            <dl
-              aria-label="Ringkasan absen hari ini"
-              className="grid grid-cols-2 gap-2.5 rounded-2xl border border-border-card bg-bg-page/65 px-3.5 py-3 text-left"
-            >
-              <div className="rounded-xl bg-bg-surface/80 border border-border-card/80 px-3 py-2">
-                <dt className="text-[11px] font-bold text-text-muted">
-                  Jam Datang
-                </dt>
-                <dd className="mt-0.5 text-sm font-extrabold text-heading tabular-nums">
-                  {isCheckingAbsen
-                    ? 'Memeriksa...'
-                    : waktuDatangLabel || 'Belum absen'}
-                </dd>
               </div>
-              <div className="rounded-xl bg-bg-surface/80 border border-border-card/80 px-3 py-2">
-                <dt className="text-[11px] font-bold text-text-muted">
-                  Jam Pulang
-                </dt>
-                <dd className="mt-0.5 text-sm font-extrabold text-heading tabular-nums">
-                  {isCheckingAbsen
-                    ? 'Memeriksa...'
-                    : waktuPulangLabel ||
-                      (hasClockedInToday ? 'Belum absen' : '—')}
-                </dd>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {/* Blok Datang */}
+                <div
+                  className={`rounded-xl border px-3 py-3 transition-colors motion-reduce:transition-none ${
+                    hasClockedInToday
+                      ? 'bg-[#EFF6FF] border-[#1E5BD8]/40 text-[#1E5BD8]'
+                      : 'bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                      <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Datang</span>
+                    </span>
+                    {hasClockedInToday ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Clock className="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                    )}
+                  </div>
+
+                  <p className="mt-2 text-base font-extrabold tabular-nums leading-tight">
+                    {isCheckingAbsen
+                      ? '—'
+                      : hasClockedInToday
+                        ? waktuDatangLabel || 'Tercatat'
+                        : '-'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-bold">
+                    {isCheckingAbsen
+                      ? 'Memeriksa'
+                      : hasClockedInToday
+                        ? 'Sudah datang'
+                        : 'Belum'}
+                  </p>
+                </div>
+
+                {/* Blok Pulang */}
+                <div
+                  className={`rounded-xl border px-3 py-3 transition-colors motion-reduce:transition-none ${
+                    hasClockedOutToday
+                      ? 'bg-[#FEF3C7] border-[#D97706]/45 text-[#92400E]'
+                      : 'bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                      <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Pulang</span>
+                    </span>
+                    {hasClockedOutToday ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Clock className="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                    )}
+                  </div>
+
+                  <p className="mt-2 text-base font-extrabold tabular-nums leading-tight">
+                    {isCheckingAbsen
+                      ? '—'
+                      : hasClockedOutToday
+                        ? waktuPulangLabel || 'Tercatat'
+                        : '-'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-bold">
+                    {isCheckingAbsen
+                      ? 'Memeriksa'
+                      : hasClockedOutToday
+                        ? 'Sudah pulang'
+                        : 'Belum'}
+                  </p>
+                </div>
               </div>
-            </dl>
+            </section>
+
+            {/* Tombol aksi atau kalimat selesai */}
+            {isAttendanceComplete ? (
+              <p className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-mint/65 px-3.5 py-3 text-sm font-extrabold text-on-mint">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Absensi hari ini selesai. Terima kasih.</span>
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={isDatangButtonDisabled}
+                  onClick={handleAbsenDatang}
+                  className={`w-full min-h-[48px] px-5 py-3 rounded-full text-[15px] font-extrabold tracking-wide flex items-center justify-center gap-2 transition-all motion-reduce:transition-none motion-reduce:transform-none duration-150 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                    hasClockedInToday
+                      ? 'bg-slate-100 text-slate-600 border border-slate-200 cursor-not-allowed shadow-none'
+                      : isDatangButtonDisabled
+                        ? 'bg-[#1E5BD8]/70 text-white cursor-not-allowed shadow-none'
+                        : 'bg-[#1E5BD8] hover:bg-primary-hover text-white shadow-[0_4px_0_var(--color-primary-shadow),0_8px_16px_-4px_rgba(21,63,156,0.32)] active:translate-y-[2px] active:shadow-[0_2px_0_var(--color-primary-shadow)] cursor-pointer'
+                  }`}
+                >
+                  {isSubmittingAbsen ? (
+                    <Loader2
+                      className="w-5 h-5 animate-spin motion-safe-spin shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : hasClockedInToday ? (
+                    <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <LogIn className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isSubmittingAbsen ? 'Menyimpan...' : 'Absen Datang'}
+                  </span>
+                </button>
+
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={isPulangButtonDisabled}
+                    onClick={handleOpenPulangConfirm}
+                    className={`w-full min-h-[48px] px-5 py-3 rounded-full text-[15px] font-extrabold tracking-wide flex items-center justify-center gap-2 transition-all motion-reduce:transition-none motion-reduce:transform-none duration-150 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#92400E] ${
+                      isPulangButtonDisabled
+                        ? 'bg-slate-100 text-slate-500 border-2 border-slate-300 cursor-not-allowed shadow-none'
+                        : 'bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#78350F] border-2 border-[#D97706] shadow-[0_3px_0_rgba(180,83,9,0.22)] active:translate-y-[1px] active:shadow-none cursor-pointer'
+                    }`}
+                  >
+                    {isSubmittingPulang ? (
+                      <Loader2
+                        className="w-5 h-5 animate-spin motion-safe-spin shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <LogOut className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isSubmittingPulang ? 'Menyimpan...' : 'Absen Pulang'}
+                    </span>
+                  </button>
+
+                  {!isCheckingAbsen && !hasAbsenCheckError && !hasClockedInToday && (
+                    <p className="text-xs font-bold text-text-muted">
+                      Absen datang dulu.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <dl className="mt-4 rounded-2xl border border-border-card bg-bg-page/65 px-4 py-3.5 space-y-2 text-left text-sm">
@@ -536,7 +672,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                 <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>Email</span>
               </dt>
-              <dd className="font-semibold text-heading text-right break-all">
+              <dd className="select-text font-semibold text-heading text-right break-all">
                 {profile.email}
               </dd>
             </div>
@@ -566,12 +702,12 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
             </p>
           )}
 
-          <div className="mt-6">
+          <div className="mt-5">
             <button
               type="button"
               disabled={isLoggingOut}
               onClick={handleLogoutClick}
-              className="w-full h-[50px] rounded-full bg-bg-page hover:bg-border-card/50 border-2 border-border-input text-heading text-[15px] font-extrabold tracking-wide flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              className="w-full min-h-[48px] px-5 rounded-full bg-bg-page hover:bg-border-card/50 border-2 border-border-input text-heading text-[15px] font-extrabold tracking-wide flex items-center justify-center gap-2 transition-colors motion-reduce:transition-none cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
             >
               {isLoggingOut ? (
                 <Loader2
@@ -601,15 +737,15 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
               setShowPulangConfirm(false);
             }
           }}
-          className="fixed inset-0 z-50 bg-heading/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-heading/45 backdrop-blur-xs flex items-center justify-center p-4 select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-sm bg-bg-surface rounded-[24px] border border-border-card p-6 text-left shadow-2xl"
           >
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-bg-page border border-border-card text-primary flex items-center justify-center shrink-0">
-                <Clock className="w-5 h-5" aria-hidden="true" />
+              <div className="w-10 h-10 rounded-xl bg-[#FEF3C7] border border-[#D97706]/30 text-[#92400E] flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" aria-hidden="true" />
               </div>
               <div>
                 <h2
@@ -629,7 +765,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                 type="button"
                 disabled={isSubmittingPulang}
                 onClick={() => setShowPulangConfirm(false)}
-                className="h-10 px-4 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-sm font-extrabold text-heading cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                className="min-h-[44px] px-4 rounded-xl bg-bg-page hover:bg-border-card/60 border border-border-input text-sm font-extrabold text-heading cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 Batal
               </button>
@@ -637,7 +773,7 @@ export default function Dashboard({ profile, onLogout }: DashboardProps) {
                 type="button"
                 disabled={isSubmittingPulang}
                 onClick={handleConfirmAbsenPulang}
-                className="h-10 px-5 rounded-xl bg-primary hover:bg-primary-hover text-sm font-extrabold text-on-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                className="min-h-[44px] px-5 rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] border-2 border-[#D97706] text-sm font-extrabold text-[#92400E] inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#92400E]"
               >
                 {isSubmittingPulang && (
                   <Loader2

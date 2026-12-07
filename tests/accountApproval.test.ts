@@ -24,11 +24,18 @@ import {
   validateRejectionReason,
 } from '../src/services/accountStatusHelpers.ts';
 import {
+  ABSENSI_LOG_REASON_MAX_LENGTH,
+  ABSENSI_LOG_REASON_MIN_LENGTH,
   buildAbsenDocId,
+  buildAbsenDocSignature,
+  buildAbsensiLogId,
   formatWitaDateKey,
   formatWitaJamMenit,
   formatWitaTanggalLengkap,
+  getAbsensiCorrectionLabel,
   mapAbsenSnapshotData,
+  mapAbsensiLogSnapshotData,
+  validateAbsensiCorrectionReason,
 } from '../src/services/absensiHelpers.ts';
 import {
   buildDailyAbsensiRecap,
@@ -214,8 +221,10 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.ok(blueprint.firestore['/users/{userId}']);
   assert.ok(blueprint.firestore['/statusHistory/{historyId}']);
   assert.ok(blueprint.firestore['/absensi/{absenId}']);
+  assert.ok(blueprint.firestore['/absensiLog/{logId}']);
   assert.ok(blueprint.firestore['/admins/{adminId}']);
   assert.ok(blueprint.entities.AbsensiDatang.properties.waktuPulang);
+  assert.ok(blueprint.entities.AbsensiLogEntry);
 
   // Catch-all default deny
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
@@ -289,32 +298,45 @@ test('firestore.rules menegakkan seluruh invarian keamanan dan blueprint sinkron
   assert.match(rulesText, /data\.status == 'active'/);
   assert.match(
     rulesText,
-    /match \/absensi\/\{absenId\}[\s\S]*allow update:[\s\S]*!?\('waktuPulang' in existing\(\)\)[\s\S]*affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)[\s\S]*incoming\(\)\.waktuPulang == request\.time[\s\S]*allow delete:\s*if false;/,
+    /match \/absensi\/\{absenId\}[\s\S]*allow update:[\s\S]*!?\('waktuPulang' in existing\(\)\)[\s\S]*affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)[\s\S]*incoming\(\)\.waktuPulang == request\.time/,
+  );
+  assert.match(rulesText, /match \/absensiLog\/\{logId\}/);
+  assert.match(
+    rulesText,
+    /match \/absensiLog\/\{logId\}[\s\S]*allow get, list:\s*if isPrimaryAdmin\(\);[\s\S]*allow update, delete:\s*if false;/,
   );
   assert.match(rulesText, /match \/admins\/\{adminId\}\s*\{\s*allow read, write: if false;/);
 });
 
-test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-MM-DD} tanpa resource.data; allow list cek resource.data.uid', () => {
+test('matriks baca & koreksi /absensi serta /absensiLog: aturan guru tetap utuh, admin hanya koreksi atomik dengan /absensiLog', () => {
   const rulesText = fs.readFileSync(
     path.resolve(process.cwd(), 'firestore.rules'),
     'utf8',
   );
   const absensiMatch = rulesText.match(
-    /match \/absensi\/\{absenId\}[\s\S]*?(?=\n\s*\/\/ Koleksi \/admins)/,
+    /match \/absensi\/\{absenId\}[\s\S]*?(?=\n\s*match \/absensiLog\/\{logId\})/,
   );
   assert.ok(absensiMatch, 'Blok /absensi/{absenId} harus ditemukan');
   const absensiBlock = absensiMatch[0];
+
+  const absensiLogMatch = rulesText.match(
+    /match \/absensiLog\/\{logId\}[\s\S]*?(?=\n\s*\/\/ Koleksi \/admins)/,
+  );
+  assert.ok(absensiLogMatch, 'Blok /absensiLog/{logId} harus ditemukan');
+  const absensiLogBlock = absensiLogMatch[0];
 
   const adminReadSection = absensiBlock.match(/allow get, list:[\s\S]*?(?=\n\s*\/\/ Pengguna terverifikasi)/)?.[0] ?? '';
   const getSection = absensiBlock.match(/allow get:\s*if isVerifiedUser\(\)[\s\S]*?allow list:/)?.[0] ?? '';
   const listSection = absensiBlock.match(/allow list:\s*if isVerifiedUser\(\)[\s\S]*?allow create:/)?.[0] ?? '';
   const createSection = absensiBlock.match(/allow create:[\s\S]*?allow update:/)?.[0] ?? '';
-  const updateSection = absensiBlock.match(/allow update:[\s\S]*?allow delete:/)?.[0] ?? '';
+  const guruUpdateSection = absensiBlock.match(/allow update:\s*if isVerifiedUser\(\)[\s\S]*?(?=\n\s*\/\/ Guru tetap ditolak)/)?.[0] ?? '';
+  const adminUpdateSection = absensiBlock.match(/allow update:\s*if isPrimaryAdmin\(\)[\s\S]*?(?=\n\s*\/\/ Guru ditolak menghapus)/)?.[0] ?? '';
+  const deleteSection = absensiBlock.match(/allow delete:[\s\S]*$/)?.[0] ?? '';
 
-  // Admin utama hanya mendapat izin baca (get, list), tidak ada izin tulis
+  // Admin utama tetap ditolak membuat dokumen absen atau mengisi jam datang/pulang
   assert.match(adminReadSection, /allow get, list:\s*if isPrimaryAdmin\(\);/);
   assert.doesNotMatch(createSection, /isPrimaryAdmin\(/);
-  assert.doesNotMatch(updateSection, /isPrimaryAdmin\(/);
+  assert.doesNotMatch(guruUpdateSection, /isPrimaryAdmin\(/);
 
   // allow get guru tidak boleh memakai resource.data agar dokumen belum ada tidak error
   assert.match(getSection, /isVerifiedUser\(\)/);
@@ -332,22 +354,39 @@ test('matriks baca /absensi: allow get hanya cek verifikasi & pola {uid}_{YYYY-M
   assert.match(createSection, /data\.role == 'guru'/);
   assert.match(createSection, /data\.status == 'active'/);
 
-  // allow update mewajibkan 9 syarat ketat Absen Pulang & allow delete ditolak
-  assert.match(updateSection, /isVerifiedUser\(\)/);
-  assert.match(updateSection, /isValidId\(absenId\)/);
-  assert.match(updateSection, /existing\(\)\.uid == request\.auth\.uid/);
-  assert.match(updateSection, /data\.role == 'guru'/);
-  assert.match(updateSection, /data\.status == 'active'/);
-  assert.match(updateSection, /!\('waktuPulang' in existing\(\)\)/);
-  assert.match(updateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)/);
-  assert.match(updateSection, /incoming\(\)\.waktuPulang == request\.time/);
-  assert.match(updateSection, /existing\(\)\.tanggal == formatWitaDate\(request\.time \+ duration\.value\(8, 'h'\)\)/);
-  assert.match(updateSection, /request\.time >= existing\(\)\.waktuDatang/);
-  assert.match(
-    updateSection,
-    /incoming\(\)\.keys\(\)\.hasOnly\(\[\s*'uid',\s*'namaLengkap',\s*'email',\s*'tanggal',\s*'waktuDatang',\s*'waktuPulang'\s*\]\)/,
-  );
-  assert.match(absensiBlock, /allow delete:\s*if false;/);
+  // allow update guru tetap mewajibkan syarat ketat Absen Pulang
+  assert.match(guruUpdateSection, /isVerifiedUser\(\)/);
+  assert.match(guruUpdateSection, /isValidId\(absenId\)/);
+  assert.match(guruUpdateSection, /existing\(\)\.uid == request\.auth\.uid/);
+  assert.match(guruUpdateSection, /data\.role == 'guru'/);
+  assert.match(guruUpdateSection, /data\.status == 'active'/);
+  assert.match(guruUpdateSection, /!\('waktuPulang' in existing\(\)\)/);
+  assert.match(guruUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)/);
+  assert.match(guruUpdateSection, /incoming\(\)\.waktuPulang == request\.time/);
+  assert.match(guruUpdateSection, /existing\(\)\.tanggal == formatWitaDate\(request\.time \+ duration\.value\(8, 'h'\)\)/);
+  assert.match(guruUpdateSection, /request\.time >= existing\(\)\.waktuDatang/);
+
+  // allow update admin hanya boleh menghapus field waktuPulang dan wajib atomik dengan /absensiLog (_p_)
+  assert.match(adminUpdateSection, /isPrimaryAdmin\(\)/);
+  assert.match(adminUpdateSection, /isValidAbsensi\(incoming\(\)\)/);
+  assert.match(adminUpdateSection, /!\('waktuPulang' in incoming\(\)\)/);
+  assert.match(adminUpdateSection, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['waktuPulang'\]\)/);
+  assert.match(adminUpdateSection, /absenId \+ '_p_' \+ string\(existing\(\)\.waktuPulang\.toMillis\(\)\)/);
+  assert.match(adminUpdateSection, /\.data\.jenis == 'hapus_jam_pulang'/);
+
+  // allow delete pada /absensi hanya untuk admin utama dan wajib atomik dengan /absensiLog (_d_)
+  assert.match(deleteSection, /isPrimaryAdmin\(\)/);
+  assert.match(deleteSection, /absenId \+ '_d_' \+ string\(existing\(\)\.waktuDatang\.toMillis\(\)\)/);
+  assert.match(deleteSection, /\.data\.jenis == 'hapus_absen'/);
+
+  // /absensiLog/{logId} hanya baca/buat oleh admin utama dan append-only (update/delete false)
+  assert.match(absensiLogBlock, /allow get, list:\s*if isPrimaryAdmin\(\);/);
+  assert.match(absensiLogBlock, /isValidAbsensiLog\(incoming\(\)\)/);
+  assert.match(absensiLogBlock, /incoming\(\)\.dikoreksiOlehUid == request\.auth\.uid/);
+  assert.match(absensiLogBlock, /incoming\(\)\.dikoreksiPada == request\.time/);
+  assert.match(absensiLogBlock, /!existsAfter\(\/databases\/\$\(database\)\/documents\/absensi\/\$\(incoming\(\)\.absenId\)\)/);
+  assert.match(absensiLogBlock, /absensiUnchangedExceptPulang\(/);
+  assert.match(absensiLogBlock, /allow update, delete:\s*if false;/);
 
   // Simulasi matriks evaluasi allow get (tanpa bergantung pada ada/tidaknya dokumen)
   const evaluateCanGetAbsensi = (params: {
@@ -744,4 +783,138 @@ test('Kartu admin & dialog hapus: pending hanya Setujui/Tolak/Riwayat, Hapus han
   assert.match(userProfileSource, /targetUser\.status !== 'active'/);
   assert.match(userProfileSource, /validateDeletionReason\(reason\)/);
 });
+
+test('Dashboard guru: notifikasi tunggal 5 detik, sumber kebenaran dokumen, kartu Absensi hari ini tanpa duplikasi, dan aksesibilitas', () => {
+  const dashboardSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Dashboard.tsx'),
+    'utf8',
+  );
+  const absensiSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/absensi.ts'),
+    'utf8',
+  );
+
+  // Signature dokumen membedakan perubahan datang, pulang, dan penghapusan
+  const sigEmpty = buildAbsenDocSignature(null);
+  const sigDatang = buildAbsenDocSignature({
+    id: 'u1_2026-12-07',
+    uid: 'u1',
+    namaLengkap: 'Guru',
+    email: 'g@example.com',
+    tanggal: '2026-12-07',
+    waktuDatang: new Date('2026-12-07T00:00:00Z'),
+  });
+  const sigPulang = buildAbsenDocSignature({
+    id: 'u1_2026-12-07',
+    uid: 'u1',
+    namaLengkap: 'Guru',
+    email: 'g@example.com',
+    tanggal: '2026-12-07',
+    waktuDatang: new Date('2026-12-07T00:00:00Z'),
+    waktuPulang: new Date('2026-12-07T08:00:00Z'),
+  });
+  assert.notEqual(sigEmpty, sigDatang);
+  assert.notEqual(sigDatang, sigPulang);
+
+  // Tidak ada lagi teks kotak besar berulang "Sudah absen datang pukul ..." atau "Sudah absen pulang pukul ..."
+  assert.doesNotMatch(dashboardSource, /Sudah absen datang pukul/);
+  assert.doesNotMatch(dashboardSource, /Sudah absen pulang pukul/);
+
+  // Satu kartu "Absensi hari ini" dengan blok Datang (#1E5BD8) & Pulang (#92400E / #FEF3C7) berdampingan
+  assert.match(dashboardSource, /Absensi hari ini/);
+  assert.match(dashboardSource, /#1E5BD8/);
+  assert.match(dashboardSource, /#92400E/);
+  assert.match(dashboardSource, /#FEF3C7/);
+  assert.match(dashboardSource, /LogIn/);
+  assert.match(dashboardSource, /LogOut/);
+  assert.match(dashboardSource, /Belum/);
+  assert.match(dashboardSource, /Absen datang dulu\./);
+  assert.match(dashboardSource, /Absensi hari ini selesai\. Terima kasih\./);
+
+  // Satu state notifikasi sementara 5 detik & pemulihan server pada layanan absensi
+  assert.match(dashboardSource, /NOTIFICATION_AUTO_DISMISS_MS = 5000/);
+  assert.match(dashboardSource, /const \[notification, setNotification\]/);
+  assert.match(absensiSource, /resolveCommittedAbsenDoc/);
+
+  // Pencegahan seleksi teks kecuali nama & email, target ketuk >= 44px, reduced motion
+  assert.match(dashboardSource, /select-none/);
+  assert.match(dashboardSource, /select-text">\{profile\.namaLengkap\}/);
+  assert.match(dashboardSource, /select-text[\s\S]*\{profile\.email\}/);
+  assert.match(dashboardSource, /min-h-\[44px\]/);
+  assert.match(dashboardSource, /motion-reduce:transition-none/);
+});
+
+test('Koreksi Absen admin: ID deterministik absensiLog, validasi alasan 3-500 karakter, modal koreksi, dan Riwayat Koreksi', () => {
+  const datangDate = new Date('2026-12-07T00:10:00.000Z');
+  const pulangDate = new Date('2026-12-07T08:28:00.000Z');
+
+  assert.equal(
+    buildAbsensiLogId('guru1_2026-12-07', 'hapus_jam_pulang', pulangDate),
+    `guru1_2026-12-07_p_${pulangDate.getTime()}`,
+  );
+  assert.equal(
+    buildAbsensiLogId('guru1_2026-12-07', 'hapus_absen', datangDate),
+    `guru1_2026-12-07_d_${datangDate.getTime()}`,
+  );
+  assert.throws(() =>
+    buildAbsensiLogId('guru1_2026-12-07', 'hapus_absen', null),
+  );
+
+  assert.ok(validateAbsensiCorrectionReason('') !== '');
+  assert.ok(validateAbsensiCorrectionReason('ab') !== '');
+  assert.equal(
+    validateAbsensiCorrectionReason('Salah tekan tombol pulang'),
+    '',
+  );
+  assert.ok(
+    validateAbsensiCorrectionReason(
+      'X'.repeat(ABSENSI_LOG_REASON_MAX_LENGTH + 1),
+    ) !== '',
+  );
+  assert.equal(ABSENSI_LOG_REASON_MIN_LENGTH, 3);
+  assert.equal(getAbsensiCorrectionLabel('hapus_jam_pulang'), 'Hapus jam pulang');
+  assert.equal(getAbsensiCorrectionLabel('hapus_absen'), 'Hapus absen hari ini');
+
+  const mappedLog = mapAbsensiLogSnapshotData('log-1', {
+    absenId: 'guru1_2026-12-07',
+    targetUid: 'guru1',
+    targetName: 'Ahmad Fauzi, S.Pd.',
+    targetEmail: 'ahmad@example.com',
+    tanggal: '2026-12-07',
+    jenis: 'hapus_jam_pulang',
+    alasan: 'Keliru absen pulang',
+    dikoreksiOlehUid: 'admin-1',
+    dikoreksiOlehEmail: PRIMARY_ADMIN_EMAIL,
+  });
+  assert.equal(mappedLog.jenis, 'hapus_jam_pulang');
+  assert.equal(mappedLog.waktuPulangAsal, null);
+
+  const adminAbsensiSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminAbsensiRecapTab.tsx'),
+    'utf8',
+  );
+  const recapServiceSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/absensiRecap.ts'),
+    'utf8',
+  );
+
+  assert.match(adminAbsensiSource, /<span>Koreksi<\/span>/);
+  assert.match(adminAbsensiSource, /Hapus jam pulang/);
+  assert.match(adminAbsensiSource, /Hapus absen hari ini/);
+  assert.match(adminAbsensiSource, /Alasan \(wajib diisi\)/);
+  assert.match(
+    adminAbsensiSource,
+    /Koreksi ini permanen dan akan tercatat dengan nama admin dan alasannya\. Lanjutkan\?/,
+  );
+  assert.match(adminAbsensiSource, /Menyimpan\.\.\./);
+  assert.match(
+    adminAbsensiSource,
+    /Koreksi belum tersimpan\. Periksa internet lalu coba lagi\./,
+  );
+  assert.match(adminAbsensiSource, /Riwayat Koreksi/);
+  assert.match(recapServiceSource, /deleteField\(\)/);
+  assert.match(recapServiceSource, /writeBatch\(db\)/);
+  assert.match(recapServiceSource, /absensiLog/);
+});
+
 

@@ -568,6 +568,7 @@ export default function AdminAccountManagementPage({
         {mainTab === 'absensi' ? (
           <AdminAbsensiRecapTab
             adminUid={adminProfile.uid}
+            adminEmail={adminProfile.email}
             teachers={teachers}
             isTeachersLoading={isTeachersLoading}
             hasTeachersError={Boolean(teachersError)}

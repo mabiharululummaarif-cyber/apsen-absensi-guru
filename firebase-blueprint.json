@@ -231,6 +231,101 @@
         }
       },
       "required": ["uid", "namaLengkap", "email", "tanggal", "waktuDatang"]
+    },
+    "AbsensiLogEntry": {
+      "title": "AbsensiLogEntry",
+      "description": "Catatan audit append-only untuk koreksi absensi guru oleh Admin Utama.",
+      "type": "object",
+      "properties": {
+        "absenId": {
+          "type": "string",
+          "description": "ID dokumen /absensi yang dikoreksi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "UID guru pemilik dokumen absensi yang dikoreksi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetName": {
+          "type": "string",
+          "description": "Nama lengkap guru saat koreksi dilakukan.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "targetEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Google guru pada dokumen absensi yang dikoreksi.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "tanggal": {
+          "type": "string",
+          "description": "Tanggal absensi yang dikoreksi (YYYY-MM-DD WITA).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "jenis": {
+          "type": "string",
+          "description": "Jenis koreksi absensi yang dilakukan admin.",
+          "enum": ["hapus_jam_pulang", "hapus_absen"]
+        },
+        "waktuDatangAsal": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp waktuDatang asal sebelum koreksi."
+        },
+        "waktuPulangAsal": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp waktuPulang asal sebelum koreksi (atau null bila tidak ada saat hapus_absen)."
+        },
+        "alasan": {
+          "type": "string",
+          "description": "Alasan koreksi wajib dari Admin Utama (3-500 karakter).",
+          "minLength": 3,
+          "maxLength": 500
+        },
+        "dikoreksiOlehUid": {
+          "type": "string",
+          "description": "UID Admin Utama yang melakukan koreksi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dikoreksiOlehEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Admin Utama yang melakukan koreksi.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "dikoreksiPada": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server Firestore saat koreksi dicatat."
+        }
+      },
+      "required": [
+        "absenId",
+        "targetUid",
+        "targetName",
+        "targetEmail",
+        "tanggal",
+        "jenis",
+        "waktuDatangAsal",
+        "waktuPulangAsal",
+        "alasan",
+        "dikoreksiOlehUid",
+        "dikoreksiOlehEmail",
+        "dikoreksiPada"
+      ]
     }
   },
   "firestore": {
@@ -250,7 +345,13 @@
       "schema": {
         "$ref": "#/entities/AbsensiDatang"
       },
-      "description": "Menyimpan catatan absen datang dan absen pulang harian guru dengan ID {uid}_{YYYY-MM-DD}."
+      "description": "Menyimpan catatan absen datang dan absen pulang harian guru dengan ID {uid}_{YYYY-MM-DD}, termasuk koreksi atomik oleh Admin Utama."
+    },
+    "/absensiLog/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AbsensiLogEntry"
+      },
+      "description": "Menyimpan catatan audit append-only untuk setiap koreksi absensi oleh Admin Utama dengan ID deterministik."
     },
     "/admins/{adminId}": {
       "schema": {

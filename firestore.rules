@@ -212,6 +212,84 @@ service cloud.firestore {
         && data.waktuDatang is timestamp;
     }
 
+    function isValidAbsensiLog(data) {
+      return data.keys().hasAll([
+          'absenId',
+          'targetUid',
+          'targetName',
+          'targetEmail',
+          'tanggal',
+          'jenis',
+          'waktuDatangAsal',
+          'waktuPulangAsal',
+          'alasan',
+          'dikoreksiOlehUid',
+          'dikoreksiOlehEmail',
+          'dikoreksiPada'
+        ])
+        && data.keys().hasOnly([
+          'absenId',
+          'targetUid',
+          'targetName',
+          'targetEmail',
+          'tanggal',
+          'jenis',
+          'waktuDatangAsal',
+          'waktuPulangAsal',
+          'alasan',
+          'dikoreksiOlehUid',
+          'dikoreksiOlehEmail',
+          'dikoreksiPada'
+        ])
+        && isValidId(data.absenId)
+        && isValidId(data.targetUid)
+        && data.targetName is string
+        && data.targetName.size() >= 3
+        && data.targetName.size() <= 120
+        && data.targetEmail is string
+        && data.targetEmail.size() >= 5
+        && data.targetEmail.size() <= 254
+        && data.tanggal is string
+        && data.tanggal.size() == 10
+        && data.tanggal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.jenis is string
+        && data.jenis in ['hapus_jam_pulang', 'hapus_absen']
+        && data.waktuDatangAsal is timestamp
+        && (data.waktuPulangAsal == null || data.waktuPulangAsal is timestamp)
+        && data.alasan is string
+        && data.alasan.size() >= 3
+        && data.alasan.size() <= 500
+        && isValidId(data.dikoreksiOlehUid)
+        && data.dikoreksiOlehEmail is string
+        && data.dikoreksiOlehEmail.size() >= 5
+        && data.dikoreksiOlehEmail.size() <= 254
+        && data.dikoreksiPada is timestamp;
+    }
+
+    function matchesAbsensiSourceForLog(logData, absenData) {
+      return logData.targetUid == absenData.uid
+        && logData.targetName == absenData.namaLengkap
+        && logData.targetEmail == absenData.email
+        && logData.tanggal == absenData.tanggal
+        && logData.waktuDatangAsal == absenData.waktuDatang;
+    }
+
+    function absensiUnchangedExceptPulang(preData, postData) {
+      return postData.uid == preData.uid
+        && postData.namaLengkap == preData.namaLengkap
+        && postData.email == preData.email
+        && postData.tanggal == preData.tanggal
+        && postData.waktuDatang == preData.waktuDatang
+        && !('waktuPulang' in postData)
+        && postData.keys().hasOnly([
+          'uid',
+          'namaLengkap',
+          'email',
+          'tanggal',
+          'waktuDatang'
+        ]);
+    }
+
     match /users/{userId} {
       // Isolasi PII: pemilik dokumen (berdasarkan ID/uid/email Google terverifikasi) atau admin utama
       allow get: if isValidId(userId) && (
@@ -479,7 +557,74 @@ service cloud.firestore {
           'waktuPulang'
         ]);
 
-      allow delete: if false;
+      // Guru tetap ditolak mengubah setelah waktuPulang terisi; hanya admin utama yang dapat menghapus waktuPulang atomik dengan /absensiLog
+      allow update: if isPrimaryAdmin()
+        && isValidId(absenId)
+        && isValidAbsensi(incoming())
+        && 'waktuPulang' in existing()
+        && existing().waktuPulang is timestamp
+        && !('waktuPulang' in incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['waktuPulang'])
+        && existsAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis())))
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis()))).data.jenis == 'hapus_jam_pulang'
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis()))).data.absenId == absenId
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis()))).data.dikoreksiOlehUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_p_' + string(existing().waktuPulang.toMillis()))).data.dikoreksiPada == request.time;
+
+      // Guru ditolak menghapus absensi; hanya admin utama yang dapat menghapus atomik dengan /absensiLog
+      allow delete: if isPrimaryAdmin()
+        && isValidId(absenId)
+        && existing().waktuDatang is timestamp
+        && existsAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_d_' + string(existing().waktuDatang.toMillis())))
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_d_' + string(existing().waktuDatang.toMillis()))).data.jenis == 'hapus_absen'
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_d_' + string(existing().waktuDatang.toMillis()))).data.absenId == absenId
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_d_' + string(existing().waktuDatang.toMillis()))).data.dikoreksiOlehUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/absensiLog/$(absenId + '_d_' + string(existing().waktuDatang.toMillis()))).data.dikoreksiPada == request.time;
+    }
+
+    match /absensiLog/{logId} {
+      // Hanya admin utama yang dapat membaca catatan koreksi absensi
+      allow get, list: if isPrimaryAdmin();
+
+      // Pembuatan log koreksi wajib oleh admin utama, dengan ID deterministik dan terikat atomik pada perubahan /absensi/{absenId}
+      allow create: if isPrimaryAdmin()
+        && isValidId(logId)
+        && isValidAbsensiLog(incoming())
+        && incoming().dikoreksiOlehUid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().dikoreksiOlehEmail.lower() == request.auth.token.email.lower()
+        && incoming().dikoreksiPada == request.time
+        && exists(/databases/$(database)/documents/absensi/$(incoming().absenId))
+        && matchesAbsensiSourceForLog(
+          incoming(),
+          get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data
+        )
+        && (
+          (
+            incoming().jenis == 'hapus_absen'
+            && logId == incoming().absenId + '_d_' + string(get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data.waktuDatang.toMillis())
+            && (
+              (!('waktuPulang' in get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data) && incoming().waktuPulangAsal == null)
+              || ('waktuPulang' in get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data && incoming().waktuPulangAsal == get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data.waktuPulang)
+            )
+            && !existsAfter(/databases/$(database)/documents/absensi/$(incoming().absenId))
+          )
+          || (
+            incoming().jenis == 'hapus_jam_pulang'
+            && 'waktuPulang' in get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data
+            && get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data.waktuPulang is timestamp
+            && logId == incoming().absenId + '_p_' + string(get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data.waktuPulang.toMillis())
+            && incoming().waktuPulangAsal == get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data.waktuPulang
+            && existsAfter(/databases/$(database)/documents/absensi/$(incoming().absenId))
+            && absensiUnchangedExceptPulang(
+              get(/databases/$(database)/documents/absensi/$(incoming().absenId)).data,
+              getAfter(/databases/$(database)/documents/absensi/$(incoming().absenId)).data
+            )
+          )
+        );
+
+      // Catatan koreksi bersifat permanen (append-only) dan tidak dapat diubah atau dihapus oleh siapa pun
+      allow update, delete: if false;
     }
 
     // Koleksi /admins dikunci penuh karena penetapan admin utama memakai token Google terverifikasi
