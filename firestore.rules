@@ -387,6 +387,57 @@ service cloud.firestore {
         && data.diaturPada is timestamp;
     }
 
+    function isValidLokasiSekolahCandidate(data) {
+      return data.keys().hasAll([
+          'lat',
+          'lng',
+          'radiusMeter',
+          'statusVerifikasi',
+          'sumber',
+          'akurasiMeter',
+          'diaturOlehUid',
+          'diaturOlehEmail',
+          'diaturPada'
+        ])
+        && data.keys().hasOnly([
+          'lat',
+          'lng',
+          'radiusMeter',
+          'statusVerifikasi',
+          'sumber',
+          'akurasiMeter',
+          'diaturOlehUid',
+          'diaturOlehEmail',
+          'diaturPada'
+        ])
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lng is number
+        && data.lng >= -180
+        && data.lng <= 180
+        && data.radiusMeter is number
+        && data.radiusMeter >= 15
+        && data.radiusMeter <= 500
+        && data.statusVerifikasi is string
+        && data.statusVerifikasi == 'unverified'
+        && data.sumber is string
+        && data.sumber in ['gps_kurang_akurat', 'manual']
+        && (
+          data.akurasiMeter == null
+          || (
+            data.akurasiMeter is number
+            && data.akurasiMeter >= 0
+            && data.akurasiMeter <= 100000
+          )
+        )
+        && isValidId(data.diaturOlehUid)
+        && data.diaturOlehEmail is string
+        && data.diaturOlehEmail.size() >= 5
+        && data.diaturOlehEmail.size() <= 254
+        && data.diaturPada is timestamp;
+    }
+
     match /users/{userId} {
       // Isolasi PII: pemilik dokumen (berdasarkan ID/uid/email Google terverifikasi) atau admin utama
       allow get: if isValidId(userId) && (
@@ -740,35 +791,47 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Koleksi /pengaturan hanya untuk dokumen tetap lokasiSekolah
+    // Koleksi /pengaturan untuk titik aktif lokasiSekolah & draf admin kandidatLokasiSekolah
     match /pengaturan/{docId} {
-      // Admin utama atau pengguna terverifikasi berstatus 'active' persis dapat membaca lokasiSekolah
+      // lokasiSekolah dapat dibaca Admin Utama atau pengguna active; kandidatLokasiSekolah hanya Admin Utama
       allow get: if isValidId(docId)
-        && docId == 'lokasiSekolah'
         && (
-          isPrimaryAdmin()
+          (
+            docId == 'lokasiSekolah'
+            && (
+              isPrimaryAdmin()
+              || (
+                isVerifiedUser()
+                && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+              )
+            )
+          )
           || (
-            isVerifiedUser()
-            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+            docId == 'kandidatLokasiSekolah'
+            && isPrimaryAdmin()
           )
         );
 
       // Daftar koleksi pengaturan tidak dapat di-list
       allow list: if false;
 
-      // Hanya admin utama yang dapat membuat atau memperbarui /pengaturan/lokasiSekolah
+      // Hanya admin utama yang dapat membuat atau memperbarui lokasiSekolah (aktif) maupun kandidatLokasiSekolah (draf belum terverifikasi)
       allow create, update: if isPrimaryAdmin()
         && isValidId(docId)
-        && docId == 'lokasiSekolah'
-        && isValidLokasiSekolah(incoming())
+        && (
+          (docId == 'lokasiSekolah' && isValidLokasiSekolah(incoming()))
+          || (docId == 'kandidatLokasiSekolah' && isValidLokasiSekolahCandidate(incoming()))
+        )
         && incoming().diaturOlehUid == request.auth.uid
         && request.auth.token.email is string
         && incoming().diaturOlehEmail.lower() == request.auth.token.email.lower()
         && incoming().diaturPada == request.time;
 
-      // Pengaturan lokasi sekolah tidak dapat dihapus
-      allow delete: if false;
+      // Hanya admin utama yang dapat mereset (menghapus) lokasiSekolah atau menghapus draf kandidatLokasiSekolah
+      allow delete: if isPrimaryAdmin()
+        && isValidId(docId)
+        && (docId == 'lokasiSekolah' || docId == 'kandidatLokasiSekolah');
     }
   }
 }

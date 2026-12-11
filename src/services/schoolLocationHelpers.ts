@@ -1,24 +1,51 @@
+import {
+  ABSEN_GPS_SETTLE_MS,
+  sampleGpsPositionWithWatch,
+  type SampleGpsPositionOptions,
+} from './absensiHelpers';
 import { toMillis } from './accountStatusHelpers';
 
 export const SCHOOL_LOCATION_COLLECTION = 'pengaturan';
 export const SCHOOL_LOCATION_DOC_ID = 'lokasiSekolah';
+export const SCHOOL_CANDIDATE_DOC_ID = 'kandidatLokasiSekolah';
 
 export const DEFAULT_RADIUS_METER = 15;
 export const MIN_RADIUS_METER = 15;
 export const MAX_RADIUS_METER = 500;
-export const MAX_GPS_ACCURACY_METER = 15;
-export const GPS_TIMEOUT_MS = 20000;
+export const MAX_GPS_ACCURACY_METER = 25;
+export const MAX_CANDIDATE_GPS_ACCURACY_METER = 100000;
+export const GPS_TIMEOUT_MS = 15000;
 
 export const SCHOOL_LOCATION_CONFIRMATION_MESSAGE =
-  'Lokasi ini akan menjadi acuan absen guru. Pastikan Anda sedang berada di sekolah. Lanjutkan?';
+  'Lokasi ini akan menjadi acuan absen guru. Pastikan titik yang dipilih sudah sesuai. Lanjutkan?';
+export const SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE =
+  'Lokasi sekolah yang aktif saat ini akan dihapus dan statusnya menjadi belum diatur. Data absensi, riwayat absensi, dan akun guru tidak akan terhapus. Lanjutkan reset?';
+export const SCHOOL_CANDIDATE_CONFIRMATION_MESSAGE =
+  'Koordinat ini ditandai Belum Terverifikasi dan tidak akan mengubah titik ceklok aktif guru sampai diverifikasi. Simpan sebagai draf?';
 export const POOR_GPS_ACCURACY_WARNING =
-  'Akurasi kurang baik. Coba di luar ruangan lalu ulangi.';
+  'Akurasi GPS belum memadai (lebih dari 25 meter). Silakan aktifkan GPS dan coba kembali di area yang lebih terbuka.';
+
+export type SchoolLocationCandidateSource = 'gps_kurang_akurat' | 'manual';
+export type SchoolLocationVerificationStatus = 'verified' | 'unverified';
 
 export interface SchoolLocationRecord {
   id: string;
   lat: number;
   lng: number;
   radiusMeter: number;
+  diaturOlehUid: string;
+  diaturOlehEmail: string;
+  diaturPada?: unknown;
+}
+
+export interface SchoolLocationCandidateRecord {
+  id: string;
+  lat: number;
+  lng: number;
+  radiusMeter: number;
+  statusVerifikasi: 'unverified';
+  sumber: SchoolLocationCandidateSource;
+  akurasiMeter: number | null;
   diaturOlehUid: string;
   diaturOlehEmail: string;
   diaturPada?: unknown;
@@ -32,12 +59,49 @@ export interface CapturedGpsPosition {
 
 export function validateSchoolCoordinates(lat: number, lng: number): string {
   if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-    return 'Koordinat lintang lokasi sekolah tidak valid.';
+    return 'Koordinat lintang lokasi sekolah tidak valid (harus antara -90 sampai 90).';
   }
   if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
-    return 'Koordinat bujur lokasi sekolah tidak valid.';
+    return 'Koordinat bujur lokasi sekolah tidak valid (harus antara -180 sampai 180).';
   }
   return '';
+}
+
+export function parseCoordinateInput(rawValue: string): number | null {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return null;
+  if (!/^-?\d+(?:[.,]\d+)?$/.test(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed.replace(',', '.');
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  return parsed;
+}
+
+export function validateManualCoordinateInputs(
+  latRaw: string,
+  lngRaw: string,
+): { ok: true; lat: number; lng: number } | { ok: false; error: string } {
+  const lat = parseCoordinateInput(latRaw);
+  if (lat === null) {
+    return {
+      ok: false,
+      error: 'Latitude (lintang) wajib diisi dengan angka desimal yang valid.',
+    };
+  }
+  const lng = parseCoordinateInput(lngRaw);
+  if (lng === null) {
+    return {
+      ok: false,
+      error: 'Longitude (bujur) wajib diisi dengan angka desimal yang valid.',
+    };
+  }
+  const coordError = validateSchoolCoordinates(lat, lng);
+  if (coordError) {
+    return { ok: false, error: coordError };
+  }
+  return { ok: true, lat, lng };
 }
 
 export function parseRadiusMeterInput(rawValue: string): number | null {
@@ -64,6 +128,45 @@ export function isGpsAccuracyAcceptable(accuracyMeter: number): boolean {
     accuracyMeter >= 0 &&
     accuracyMeter <= MAX_GPS_ACCURACY_METER
   );
+}
+
+export function classifyCoordinateVerificationStatus(params: {
+  source: 'gps' | 'manual';
+  accuracyMeter?: number | null;
+}):
+  | { statusVerifikasi: 'verified'; sumber: 'gps_akurat' }
+  | {
+      statusVerifikasi: 'unverified';
+      sumber: SchoolLocationCandidateSource;
+    } {
+  if (
+    params.source === 'gps' &&
+    typeof params.accuracyMeter === 'number' &&
+    isGpsAccuracyAcceptable(params.accuracyMeter)
+  ) {
+    return {
+      statusVerifikasi: 'verified',
+      sumber: 'gps_akurat',
+    };
+  }
+
+  return {
+    statusVerifikasi: 'unverified',
+    sumber: params.source === 'gps' ? 'gps_kurang_akurat' : 'manual',
+  };
+}
+
+export function getCandidateSourceLabel(
+  sumber: SchoolLocationCandidateSource,
+  akurasiMeter: number | null,
+): string {
+  if (sumber === 'manual') {
+    return 'Input manual';
+  }
+  if (typeof akurasiMeter === 'number' && Number.isFinite(akurasiMeter)) {
+    return `GPS belum akurat (± ${formatAccuracyMeters(akurasiMeter)})`;
+  }
+  return 'GPS belum akurat';
 }
 
 export function formatCoordinate6(value: number): string {
@@ -138,3 +241,74 @@ export function mapSchoolLocationSnapshotData(
     diaturPada: data.diaturPada,
   };
 }
+
+export function mapSchoolLocationCandidateSnapshotData(
+  id: string,
+  data: Record<string, unknown>,
+): SchoolLocationCandidateRecord | null {
+  const lat = typeof data.lat === 'number' ? data.lat : Number.NaN;
+  const lng = typeof data.lng === 'number' ? data.lng : Number.NaN;
+  const radiusMeter =
+    typeof data.radiusMeter === 'number' ? data.radiusMeter : Number.NaN;
+
+  if (
+    validateSchoolCoordinates(lat, lng) !== '' ||
+    validateSchoolRadius(radiusMeter) !== ''
+  ) {
+    return null;
+  }
+
+  const rawSumber = data.sumber;
+  const sumber: SchoolLocationCandidateSource =
+    rawSumber === 'gps_kurang_akurat' ? 'gps_kurang_akurat' : 'manual';
+
+  const akurasiMeter =
+    typeof data.akurasiMeter === 'number' &&
+    Number.isFinite(data.akurasiMeter) &&
+    data.akurasiMeter >= 0
+      ? data.akurasiMeter
+      : null;
+
+  return {
+    id,
+    lat,
+    lng,
+    radiusMeter,
+    statusVerifikasi: 'unverified',
+    sumber,
+    akurasiMeter,
+    diaturOlehUid:
+      typeof data.diaturOlehUid === 'string' ? data.diaturOlehUid : '',
+    diaturOlehEmail:
+      typeof data.diaturOlehEmail === 'string' ? data.diaturOlehEmail : '',
+    diaturPada: data.diaturPada,
+  };
+}
+
+/**
+ * Mengambil koordinat GPS admin menggunakan watchPosition (maks 15 detik, akurasi <= 25 meter)
+ * tanpa geofence terhadap koordinat sekolah sebelumnya.
+ */
+export async function captureSchoolGpsPositionWithWatch(
+  options: SampleGpsPositionOptions = {},
+): Promise<CapturedGpsPosition> {
+  const reading = await sampleGpsPositionWithWatch({
+    ...options,
+    maxAccuracyMeter: options.maxAccuracyMeter ?? MAX_GPS_ACCURACY_METER,
+    timeoutMs: options.timeoutMs ?? GPS_TIMEOUT_MS,
+    settleMs: options.settleMs ?? ABSEN_GPS_SETTLE_MS,
+    onPermissionDeniedMessage:
+      options.onPermissionDeniedMessage ?? mapGeolocationErrorMessage(1),
+    onUnavailableMessage:
+      options.onUnavailableMessage ?? mapGeolocationErrorMessage(2),
+    onInaccurateOrTimeoutMessage:
+      options.onInaccurateOrTimeoutMessage ?? POOR_GPS_ACCURACY_WARNING,
+  });
+
+  return {
+    lat: reading.lat,
+    lng: reading.lng,
+    accuracyMeter: reading.akurasiMeter,
+  };
+}
+

@@ -1721,8 +1721,220 @@ describe('Firestore Security Rules Runtime: Pengaturan Lokasi Sekolah /pengatura
       );
     }
 
-    // 6. Hapus /pengaturan/lokasiSekolah ditolak bagi siapa pun termasuk admin
-    await assertFails(deleteDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')));
+    // 6. Hapus (Reset) /pengaturan/lokasiSekolah ditolak bagi non-admin, diizinkan bagi Admin Utama tanpa menghapus /absensi atau /users, dan guru ditolak absen saat lokasi belum diatur
+    const todayWita = formatWitaDateKey(new Date());
+    const guruPulangUid = 'guru-pulang-loc';
+    await seedUser(guruPulangUid, {
+      namaLengkap: 'Guru Pulang Loc',
+      email: 'pulang.loc@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+    const guruPulangDb = testEnv
+      .authenticatedContext(guruPulangUid, {
+        email: 'pulang.loc@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const rootDb = context.firestore();
+      await setDoc(doc(rootDb, 'absensi', `${guruActiveUid}_2026-12-01`), {
+        uid: guruActiveUid,
+        namaLengkap: 'Guru Active',
+        email: 'active.loc@example.com',
+        tanggal: '2026-12-01',
+        waktuDatang: Timestamp.now(),
+      });
+      await setDoc(doc(rootDb, 'absensi', `${guruPulangUid}_${todayWita}`), {
+        uid: guruPulangUid,
+        namaLengkap: 'Guru Pulang Loc',
+        email: 'pulang.loc@example.com',
+        tanggal: todayWita,
+        waktuDatang: Timestamp.now(),
+      });
+    });
+
     await assertFails(deleteDoc(doc(guruActiveDb, 'pengaturan', 'lokasiSekolah')));
+    await assertSucceeds(deleteDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')));
+
+    // Setelah reset, lokasiSekolah tidak ada, tetapi /absensi dan /users tetap utuh
+    const afterResetLocSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')),
+    );
+    assert.equal(afterResetLocSnap.exists(), false);
+    const preservedUserSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'users', guruActiveUid)),
+    );
+    assert.equal(preservedUserSnap.exists(), true);
+    const preservedAbsenSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'absensi', `${guruActiveUid}_2026-12-01`)),
+    );
+    assert.equal(preservedAbsenSnap.exists(), true);
+
+    // Guru ditolak Absen Datang (dokumen hari ini belum ada) dan Absen Pulang (dokumen hari ini sudah ada tanpa pulang) saat lokasiSekolah belum diatur
+    await assertFails(
+      setDoc(doc(guruActiveDb, 'absensi', `${guruActiveUid}_${todayWita}`), {
+        uid: guruActiveUid,
+        namaLengkap: 'Guru Active',
+        email: 'active.loc@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: { lat: -8.583069, lng: 116.116543, akurasiMeter: 10 },
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(guruPulangDb, 'absensi', `${guruPulangUid}_${todayWita}`), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: { lat: -8.583069, lng: 116.116543, akurasiMeter: 10 },
+      }),
+    );
+
+    // 7. Setelah reset, Admin Utama dapat menetapkan titik baru jauh dari lokasi lama (mis. dari rumah), lalu mereset & menimpa lagi di pintu kantor
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: -8.631245,
+        lng: 116.152891,
+        radiusMeter: 15,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(deleteDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')));
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: -8.583112,
+        lng: 116.116598,
+        radiusMeter: 15,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+  });
+
+  test('draf belum terverifikasi (/pengaturan/kandidatLokasiSekolah): hanya Admin Utama yang boleh baca/tulis/hapus; guru tidak dapat membaca maupun memakai untuk absen', async () => {
+    const adminUid = 'admin-kandidat-1';
+    const guruActiveUid = 'guru-kandidat-active';
+    const todayWita = formatWitaDateKey(new Date());
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    await seedUser(guruActiveUid, {
+      namaLengkap: 'Guru Kandidat',
+      email: 'gurukandidat@example.com',
+      role: 'guru',
+      status: 'active',
+    });
+
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+    const guruActiveDb = testEnv
+      .authenticatedContext(guruActiveUid, {
+        email: 'gurukandidat@example.com',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Admin menyimpan draf input manual (Belum Terverifikasi) ke kandidatLokasiSekolah
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'kandidatLokasiSekolah'), {
+        lat: -8.5835,
+        lng: 116.117,
+        radiusMeter: 15,
+        statusVerifikasi: 'unverified',
+        sumber: 'manual',
+        akurasiMeter: null,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // Admin dapat membaca & memperbarui draf dengan GPS kurang akurat (45 m)
+    const adminCandidateSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'pengaturan', 'kandidatLokasiSekolah')),
+    );
+    assert.equal(adminCandidateSnap.data()?.statusVerifikasi, 'unverified');
+
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'kandidatLokasiSekolah'), {
+        lat: -8.5835,
+        lng: 116.117,
+        radiusMeter: 20,
+        statusVerifikasi: 'unverified',
+        sumber: 'gps_kurang_akurat',
+        akurasiMeter: 45,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // Guru aktif DITOLAK membaca atau menulis kandidatLokasiSekolah
+    await assertFails(
+      getDoc(doc(guruActiveDb, 'pengaturan', 'kandidatLokasiSekolah')),
+    );
+    await assertFails(
+      setDoc(doc(guruActiveDb, 'pengaturan', 'kandidatLokasiSekolah'), {
+        lat: -8.5835,
+        lng: 116.117,
+        radiusMeter: 15,
+        statusVerifikasi: 'unverified',
+        sumber: 'manual',
+        akurasiMeter: null,
+        diaturOlehUid: guruActiveUid,
+        diaturOlehEmail: 'gurukandidat@example.com',
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // Karena lokasiSekolah (titik terverifikasi) belum ada, guru tetap DITOLAK absen meski berada di titik kandidat
+    await assertFails(
+      setDoc(doc(guruActiveDb, 'absensi', `${guruActiveUid}_${todayWita}`), {
+        uid: guruActiveUid,
+        namaLengkap: 'Guru Kandidat',
+        email: 'gurukandidat@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: -8.5835,
+          lng: 116.117,
+          akurasiMeter: 10,
+        },
+      }),
+    );
+
+    // StatusVerifikasi selain 'unverified' pada kandidatLokasiSekolah ditolak
+    await assertFails(
+      setDoc(doc(adminDb, 'pengaturan', 'kandidatLokasiSekolah'), {
+        lat: -8.5835,
+        lng: 116.117,
+        radiusMeter: 15,
+        statusVerifikasi: 'verified',
+        sumber: 'manual',
+        akurasiMeter: null,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+
+    // Guru ditolak menghapus kandidat; Admin boleh menghapus kandidat secara eksplisit
+    await assertFails(
+      deleteDoc(doc(guruActiveDb, 'pengaturan', 'kandidatLokasiSekolah')),
+    );
+    await assertSucceeds(
+      deleteDoc(doc(adminDb, 'pengaturan', 'kandidatLokasiSekolah')),
+    );
   });
 });

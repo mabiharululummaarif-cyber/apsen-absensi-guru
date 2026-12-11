@@ -398,6 +398,77 @@
         "diaturOlehEmail",
         "diaturPada"
       ]
+    },
+    "KandidatLokasiSekolah": {
+      "title": "KandidatLokasiSekolah",
+      "description": "Draf koordinat lokasi sekolah yang belum terverifikasi pada dokumen /pengaturan/kandidatLokasiSekolah (tidak digunakan sebagai acuan absensi guru sampai diverifikasi).",
+      "type": "object",
+      "properties": {
+        "lat": {
+          "type": "number",
+          "description": "Koordinat lintang kandidat sekolah (-90 sampai 90).",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lng": {
+          "type": "number",
+          "description": "Koordinat bujur kandidat sekolah (-180 sampai 180).",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "radiusMeter": {
+          "type": "number",
+          "description": "Radius ceklok usulan dalam meter (15 sampai 500).",
+          "minimum": 15,
+          "maximum": 500
+        },
+        "statusVerifikasi": {
+          "type": "string",
+          "description": "Status verifikasi draf (selalu unverified sebelum diaktifkan ke lokasiSekolah).",
+          "enum": ["unverified"]
+        },
+        "sumber": {
+          "type": "string",
+          "description": "Asal input koordinat draf.",
+          "enum": ["gps_kurang_akurat", "manual"]
+        },
+        "akurasiMeter": {
+          "type": "number",
+          "description": "Akurasi GPS perangkat dalam meter saat diambil, atau null untuk input manual.",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "diaturOlehUid": {
+          "type": "string",
+          "description": "UID Admin Utama yang menyimpan draf koordinat.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "diaturOlehEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Admin Utama yang menyimpan draf koordinat.",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "diaturPada": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server Firestore saat draf disimpan."
+        }
+      },
+      "required": [
+        "lat",
+        "lng",
+        "radiusMeter",
+        "statusVerifikasi",
+        "sumber",
+        "akurasiMeter",
+        "diaturOlehUid",
+        "diaturOlehEmail",
+        "diaturPada"
+      ]
     }
   },
   "firestore": {
@@ -435,7 +506,7 @@
       "schema": {
         "$ref": "#/entities/LokasiSekolah"
       },
-      "description": "Dokumen tetap pengaturan/lokasiSekolah yang hanya dapat ditulis Admin Utama dan dibaca Admin Utama atau pengguna active."
+      "description": "Dokumen tetap pengaturan/lokasiSekolah (titik ceklok aktif & terverifikasi) dan pengaturan/kandidatLokasiSekolah (draf belum terverifikasi khusus Admin Utama)."
     }
   }
 }

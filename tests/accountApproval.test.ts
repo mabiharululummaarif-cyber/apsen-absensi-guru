@@ -61,15 +61,23 @@ import {
   MAX_RADIUS_METER,
   MIN_RADIUS_METER,
   POOR_GPS_ACCURACY_WARNING,
+  SCHOOL_CANDIDATE_CONFIRMATION_MESSAGE,
   SCHOOL_LOCATION_CONFIRMATION_MESSAGE,
+  SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE,
   buildGoogleMapsLocationUrl,
+  captureSchoolGpsPositionWithWatch,
+  classifyCoordinateVerificationStatus,
   formatAccuracyMeters,
   formatCoordinate6,
   formatWitaDateTimeLabel,
+  getCandidateSourceLabel,
   isGpsAccuracyAcceptable,
   mapGeolocationErrorMessage,
+  mapSchoolLocationCandidateSnapshotData,
   mapSchoolLocationSnapshotData,
+  parseCoordinateInput,
   parseRadiusMeterInput,
+  validateManualCoordinateInputs,
   validateSchoolCoordinates,
   validateSchoolRadius,
 } from '../src/services/schoolLocationHelpers.ts';
@@ -958,8 +966,8 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   assert.equal(DEFAULT_RADIUS_METER, 15);
   assert.equal(MIN_RADIUS_METER, 15);
   assert.equal(MAX_RADIUS_METER, 500);
-  assert.equal(MAX_GPS_ACCURACY_METER, 15);
-  assert.equal(GPS_TIMEOUT_MS, 20000);
+  assert.equal(MAX_GPS_ACCURACY_METER, 25);
+  assert.equal(GPS_TIMEOUT_MS, 15000);
 
   // Validasi koordinat & radius
   assert.equal(validateSchoolCoordinates(-8.583069, 116.116543), '');
@@ -975,12 +983,14 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   assert.ok(validateSchoolRadius(14) !== '');
   assert.ok(validateSchoolRadius(501) !== '');
 
-  // Validasi akurasi GPS admin <= 15m
+  // Validasi akurasi GPS admin <= 25m (21 m diterima, > 25 m ditolak)
   assert.equal(isGpsAccuracyAcceptable(0), true);
   assert.equal(isGpsAccuracyAcceptable(11.4), true);
   assert.equal(isGpsAccuracyAcceptable(15), true);
-  assert.equal(isGpsAccuracyAcceptable(15.1), false);
-  assert.equal(isGpsAccuracyAcceptable(25), false);
+  assert.equal(isGpsAccuracyAcceptable(21), true);
+  assert.equal(isGpsAccuracyAcceptable(25), true);
+  assert.equal(isGpsAccuracyAcceptable(25.1), false);
+  assert.equal(isGpsAccuracyAcceptable(26), false);
   assert.equal(isGpsAccuracyAcceptable(-1), false);
   assert.equal(isGpsAccuracyAcceptable(Number.NaN), false);
 
@@ -1004,7 +1014,42 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
     assert.doesNotMatch(msg, /PERMISSION_DENIED|TIMEOUT|GeolocationPositionError/);
   }
 
-  // Mapping snapshot lokasiSekolah
+  // Input koordinat manual (latitude & longitude), parsing koma/titik, dan klasifikasi verifikasi
+  assert.equal(parseCoordinateInput(' -8.583069 '), -8.583069);
+  assert.equal(parseCoordinateInput('-8,583069'), -8.583069);
+  assert.equal(parseCoordinateInput('116.116543'), 116.116543);
+  assert.equal(parseCoordinateInput('abc'), null);
+  assert.equal(parseCoordinateInput(''), null);
+
+  const manualValid = validateManualCoordinateInputs('-8.583069', '116.116543');
+  assert.equal(manualValid.ok, true);
+  if (manualValid.ok) {
+    assert.equal(manualValid.lat, -8.583069);
+    assert.equal(manualValid.lng, 116.116543);
+  }
+  assert.equal(validateManualCoordinateInputs('-91', '116').ok, false);
+  assert.equal(validateManualCoordinateInputs('-8.5', '181').ok, false);
+  assert.equal(validateManualCoordinateInputs('', '116').ok, false);
+
+  assert.deepEqual(
+    classifyCoordinateVerificationStatus({ source: 'gps', accuracyMeter: 12 }),
+    { statusVerifikasi: 'verified', sumber: 'gps_akurat' },
+  );
+  assert.deepEqual(
+    classifyCoordinateVerificationStatus({ source: 'gps', accuracyMeter: 45 }),
+    { statusVerifikasi: 'unverified', sumber: 'gps_kurang_akurat' },
+  );
+  assert.deepEqual(
+    classifyCoordinateVerificationStatus({ source: 'manual', accuracyMeter: null }),
+    { statusVerifikasi: 'unverified', sumber: 'manual' },
+  );
+  assert.equal(getCandidateSourceLabel('manual', null), 'Input manual');
+  assert.equal(
+    getCandidateSourceLabel('gps_kurang_akurat', 48),
+    'GPS belum akurat (± 48 meter)',
+  );
+
+  // Mapping snapshot lokasiSekolah (data lama 6 field tetap kompatibel penuh)
   const validMapped = mapSchoolLocationSnapshotData('lokasiSekolah', {
     lat: -8.583069,
     lng: 116.116543,
@@ -1024,6 +1069,26 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
     null,
   );
 
+  // Mapping snapshot draf kandidatLokasiSekolah (statusVerifikasi: 'unverified')
+  const validCandidate = mapSchoolLocationCandidateSnapshotData(
+    'kandidatLokasiSekolah',
+    {
+      lat: -8.5831,
+      lng: 116.1166,
+      radiusMeter: 15,
+      statusVerifikasi: 'unverified',
+      sumber: 'manual',
+      akurasiMeter: null,
+      diaturOlehUid: 'admin-1',
+      diaturOlehEmail: PRIMARY_ADMIN_EMAIL,
+      diaturPada: new Date('2026-12-07T02:00:00.000Z'),
+    },
+  );
+  assert.ok(validCandidate);
+  assert.equal(validCandidate.statusVerifikasi, 'unverified');
+  assert.equal(validCandidate.sumber, 'manual');
+  assert.equal(validCandidate.akurasiMeter, null);
+
   // Verifikasi komponen UI & service
   const adminPageSource = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/AdminAccountManagementPage.tsx'),
@@ -1035,6 +1100,14 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   );
   const schoolLocationServiceSource = fs.readFileSync(
     path.resolve(process.cwd(), 'src/services/schoolLocation.ts'),
+    'utf8',
+  );
+  const schoolLocationHelpersSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/schoolLocationHelpers.ts'),
+    'utf8',
+  );
+  const absensiHelpersSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/absensiHelpers.ts'),
     'utf8',
   );
   const dashboardSource = fs.readFileSync(
@@ -1054,47 +1127,77 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   assert.match(adminPageSource, /<span>Pengaturan<\/span>/);
   assert.match(adminPageSource, /AdminSettingsTab/);
 
-  // Kartu Lokasi Sekolah & alur UI lengkap
+  // Kartu Lokasi Sekolah: reset lokasi, mode GPS <= 25 m / 15 dtk, input manual, & konfirmasi
   assert.match(settingsTabSource, /Lokasi Sekolah/);
   assert.match(settingsTabSource, /Lokasi sekolah belum diatur\./);
   assert.match(settingsTabSource, /Lihat di Google Maps/);
+  assert.match(settingsTabSource, /Pratinjau di Google Maps/);
   assert.match(settingsTabSource, /target="_blank"/);
+  assert.match(settingsTabSource, /Reset Lokasi Sekolah/);
+  assert.match(settingsTabSource, /Konfirmasi Reset Lokasi Sekolah/);
+  assert.match(settingsTabSource, /SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE/);
+  assert.match(settingsTabSource, /resetSchoolLocation/);
   assert.match(settingsTabSource, /Gunakan lokasi saya sekarang/);
-  assert.match(settingsTabSource, /POOR_GPS_ACCURACY_WARNING/);
-  assert.equal(
-    POOR_GPS_ACCURACY_WARNING,
-    'Akurasi kurang baik. Coba di luar ruangan lalu ulangi.',
-  );
+  assert.match(settingsTabSource, /Input Manual \(Latitude &amp; Longitude\)/);
+  assert.match(settingsTabSource, /manual-school-lat/);
+  assert.match(settingsTabSource, /manual-school-lng/);
+  assert.match(settingsTabSource, /Belum Terverifikasi/);
+  assert.match(settingsTabSource, /Simpan sebagai Draf \(Belum Terverifikasi\)/);
+  assert.match(settingsTabSource, /Verifikasi &amp; Aktifkan/);
+  assert.match(POOR_GPS_ACCURACY_WARNING, /lebih dari 25 meter/i);
+  assert.match(POOR_GPS_ACCURACY_WARNING, /belum memadai/i);
+  assert.match(SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE, /belum diatur/i);
   assert.match(settingsTabSource, /Radius \(meter\)/);
   assert.match(settingsTabSource, /Simpan Lokasi Sekolah/);
   assert.match(settingsTabSource, /SCHOOL_LOCATION_CONFIRMATION_MESSAGE/);
+  assert.match(settingsTabSource, /SCHOOL_CANDIDATE_CONFIRMATION_MESSAGE/);
   assert.equal(
     SCHOOL_LOCATION_CONFIRMATION_MESSAGE,
-    'Lokasi ini akan menjadi acuan absen guru. Pastikan Anda sedang berada di sekolah. Lanjutkan?',
+    'Lokasi ini akan menjadi acuan absen guru. Pastikan titik yang dipilih sudah sesuai. Lanjutkan?',
+  );
+  assert.match(
+    SCHOOL_CANDIDATE_CONFIRMATION_MESSAGE,
+    /Belum Terverifikasi/,
   );
   assert.match(settingsTabSource, /Menyimpan\.\.\./);
+  assert.match(settingsTabSource, /Mereset\.\.\./);
   assert.match(settingsTabSource, /isSavingRef\.current/);
 
-  // Konfigurasi Geolocation & tepat 6 field Firestore
-  assert.match(schoolLocationServiceSource, /enableHighAccuracy:\s*true/);
-  assert.match(schoolLocationServiceSource, /timeout:\s*GPS_TIMEOUT_MS/);
+  // Konfigurasi Geolocation berulang (watchPosition, clearWatch, 15 detik, <= 25 m), reset, & lokasiSekolah
+  assert.match(schoolLocationServiceSource, /captureSchoolGpsPositionWithWatch/);
+  assert.match(schoolLocationServiceSource, /resetSchoolLocation/);
+  assert.match(schoolLocationServiceSource, /deleteDoc\(locationDocRef\)/);
+  assert.match(schoolLocationHelpersSource, /sampleGpsPositionWithWatch/);
+  assert.match(schoolLocationHelpersSource, /MAX_GPS_ACCURACY_METER\s*=\s*25/);
+  assert.match(schoolLocationHelpersSource, /GPS_TIMEOUT_MS\s*=\s*15000/);
+  assert.match(absensiHelpersSource, /enableHighAccuracy:\s*true/);
+  assert.match(absensiHelpersSource, /maximumAge:\s*0/);
+  assert.match(absensiHelpersSource, /watchPosition/);
+  assert.match(absensiHelpersSource, /clearWatch/);
   assert.match(schoolLocationServiceSource, /'pengaturan'|SCHOOL_LOCATION_COLLECTION/);
   assert.match(schoolLocationServiceSource, /'lokasiSekolah'|SCHOOL_LOCATION_DOC_ID/);
+  assert.match(schoolLocationServiceSource, /'kandidatLokasiSekolah'|SCHOOL_CANDIDATE_DOC_ID/);
+  assert.match(schoolLocationServiceSource, /saveSchoolCandidateLocation/);
+  assert.match(schoolLocationServiceSource, /promoteSchoolCandidateToActive/);
   assert.match(schoolLocationServiceSource, /diaturPada:\s*serverTimestamp\(\)/);
 
-  // Pengaturan lokasi sekolah terhubung ke cek lokasi absensi melalui service absensi, tanpa mengubah UI pengaturan admin
-  assert.match(absensiServiceSource, /lokasiSekolah|SCHOOL_LOCATION_DOC_ID/);
-  assert.doesNotMatch(dashboardSource, /schoolLocation\.ts|saveSchoolLocation/);
+  // Pengaturan lokasi sekolah terhubung ke cek lokasi absensi melalui service absensi HANYA ke lokasiSekolah (bukan kandidat)
+  assert.match(absensiServiceSource, /SCHOOL_LOCATION_DOC_ID/);
+  assert.doesNotMatch(absensiServiceSource, /kandidatLokasiSekolah|SCHOOL_CANDIDATE_DOC_ID/);
+  assert.doesNotMatch(dashboardSource, /schoolLocation\.ts|saveSchoolLocation|kandidatLokasiSekolah/);
 
-  // Rules /pengaturan/{docId} & validator isValidLokasiSekolah
+  // Rules /pengaturan/{docId} memuat lokasiSekolah (aktif, bisa direset Admin Utama) & kandidatLokasiSekolah (admin-only draf)
   assert.match(rulesText, /function isValidLokasiSekolah\(data\)/);
+  assert.match(rulesText, /function isValidLokasiSekolahCandidate\(data\)/);
   assert.match(rulesText, /match \/pengaturan\/\{docId\}/);
   const pengaturanBlock =
     rulesText.match(/match \/pengaturan\/\{docId\}[\s\S]*$/)?.[0] ?? '';
   assert.match(pengaturanBlock, /docId == 'lokasiSekolah'/);
+  assert.match(pengaturanBlock, /docId == 'kandidatLokasiSekolah'/);
   assert.match(pengaturanBlock, /allow list:\s*if false;/);
   assert.match(pengaturanBlock, /allow create, update:\s*if isPrimaryAdmin\(\)/);
-  assert.match(pengaturanBlock, /allow delete:\s*if false;/);
+  assert.match(pengaturanBlock, /allow delete:\s*if isPrimaryAdmin\(\)/);
+  assert.match(pengaturanBlock, /\(docId == 'lokasiSekolah' \|\| docId == 'kandidatLokasiSekolah'\)/);
   assert.match(pengaturanBlock, /data\.status == 'active'/);
 });
 
@@ -1721,5 +1824,229 @@ test('Pengambilan GPS watchPosition & guard ceklok Absen Datang/Pulang: 8 skenar
     assert.equal(goodGeo.state.clearedIds.length, 2);
   }
 });
+
+test('Reset dan pengaturan ulang lokasi sekolah oleh Admin Utama: 8 skenario lengkap (termasuk akurasi 21 m, penolakan > 25 m, tanpa geofence lama, dan data lain tetap utuh)', async () => {
+  const createMockGeo = (
+    script: (
+      onSuccess: Parameters<GeolocationLike['watchPosition']>[0],
+      onError: NonNullable<Parameters<GeolocationLike['watchPosition']>[1]>,
+    ) => void,
+  ) => {
+    const state = {
+      watchIds: [] as number[],
+      clearedIds: [] as number[],
+      receivedOptions: [] as Array<
+        Parameters<GeolocationLike['watchPosition']>[2]
+      >,
+    };
+    let nextId = 300;
+
+    const geolocation: GeolocationLike = {
+      watchPosition: (onSuccess, onError, opts) => {
+        const id = ++nextId;
+        state.watchIds.push(id);
+        state.receivedOptions.push(opts);
+        script(onSuccess, onError ?? (() => {}));
+        return id;
+      },
+      clearWatch: (id) => {
+        state.clearedIds.push(id);
+      },
+    };
+
+    return { geolocation, state };
+  };
+
+  const oldSchoolLat = -8.583069;
+  const oldSchoolLng = 116.116543;
+  const homeLat = -8.631245; // ~5.4 km dari titik sekolah lama
+  const homeLng = 116.152891;
+  const officeDoorLat = -8.583112;
+  const officeDoorLng = 116.116598;
+
+  // Simulasi state database terpisah: hanya lokasiSekolah yang direset
+  const store = {
+    lokasiSekolah: {
+      lat: oldSchoolLat,
+      lng: oldSchoolLng,
+      radiusMeter: 15,
+    } as { lat: number; lng: number; radiusMeter: number } | null,
+    absensi: [{ id: 'guru1_2026-12-10', uid: 'guru1', tanggal: '2026-12-10' }],
+    absensiLog: [{ id: 'guru1_2026-12-10_p_1000', absenId: 'guru1_2026-12-10' }],
+    users: [{ uid: 'guru1', role: 'guru', status: 'active' }],
+  };
+
+  const resetLokasiSekolahOnly = () => {
+    store.lokasiSekolah = null;
+  };
+
+  // 1 & 2. Reset lokasi sekolah yang tersimpan & pastikan lokasi lama tidak aktif lagi
+  resetLokasiSekolahOnly();
+  assert.equal(store.lokasiSekolah, null);
+
+  // 7 (saat belum diatur) & 8. Guru ditolak Absen Datang & Absen Pulang saat lokasi belum diatur; data absensi/absensiLog/users utuh
+  const dummyTeacherGeo = createMockGeo((onSuccess) => {
+    onSuccess({
+      coords: { latitude: oldSchoolLat, longitude: oldSchoolLng, accuracy: 8 },
+    });
+  });
+  for (const _action of ['datang', 'pulang'] as const) {
+    await assert.rejects(
+      () =>
+        verifyTeacherLocationWithDeps({
+          fetchSchoolLocation: async () => store.lokasiSekolah,
+          sampleGpsOptions: {
+            geolocation: dummyTeacherGeo.geolocation,
+            timeoutMs: 80,
+            settleMs: 0,
+          },
+        }),
+      (err: unknown) =>
+        err instanceof AbsenLocationCheckError &&
+        err.message ===
+          'Lokasi ceklok belum diatur oleh admin. Absensi belum dapat dilakukan.',
+    );
+  }
+  assert.equal(dummyTeacherGeo.state.watchIds.length, 0);
+  assert.equal(store.absensi.length, 1);
+  assert.equal(store.absensiLog.length, 1);
+  assert.equal(store.users.length, 1);
+
+  // Uji validasi admin GPS > 25 m ditolak dan memanggil clearWatch
+  {
+    const poorAdminGeo = createMockGeo((onSuccess) => {
+      onSuccess({
+        coords: { latitude: homeLat, longitude: homeLng, accuracy: 48 },
+      });
+      setTimeout(() => {
+        onSuccess({
+          coords: { latitude: homeLat, longitude: homeLng, accuracy: 26 },
+        });
+      }, 10);
+    });
+
+    await assert.rejects(
+      () =>
+        captureSchoolGpsPositionWithWatch({
+          geolocation: poorAdminGeo.geolocation,
+          timeoutMs: 60,
+          settleMs: 10,
+        }),
+      (err: unknown) =>
+        err instanceof AbsenLocationCheckError &&
+        err.message === POOR_GPS_ACCURACY_WARNING,
+    );
+    assert.deepEqual(poorAdminGeo.state.clearedIds, poorAdminGeo.state.watchIds);
+  }
+
+  // 3 & 4. Admin mengambil GPS saat berada di rumah (jauh dari lokasi sekolah lama) dengan akurasi 21 m -> diterima & disimpan
+  {
+    const homeAdminGeo = createMockGeo((onSuccess) => {
+      onSuccess({
+        coords: { latitude: homeLat, longitude: homeLng, accuracy: 75 },
+      });
+      setTimeout(() => {
+        onSuccess({
+          coords: { latitude: homeLat, longitude: homeLng, accuracy: 21 },
+        });
+      }, 10);
+    });
+
+    const capturedFromHome = await captureSchoolGpsPositionWithWatch({
+      geolocation: homeAdminGeo.geolocation,
+      timeoutMs: 200,
+      settleMs: 20,
+    });
+    assert.deepEqual(homeAdminGeo.state.receivedOptions[0], {
+      enableHighAccuracy: true,
+      maximumAge: 0,
+    });
+    assert.deepEqual(homeAdminGeo.state.clearedIds, homeAdminGeo.state.watchIds);
+    assert.equal(capturedFromHome.accuracyMeter, 21);
+    assert.equal(capturedFromHome.lat, homeLat);
+    assert.equal(capturedFromHome.lng, homeLng);
+
+    store.lokasiSekolah = {
+      lat: capturedFromHome.lat,
+      lng: capturedFromHome.lng,
+      radiusMeter: 15,
+    };
+    assert.equal(store.lokasiSekolah.lat, homeLat);
+    assert.equal(store.lokasiSekolah.lng, homeLng);
+  }
+
+  // 5. Reset lokasi dari rumah tersebut lagi
+  resetLokasiSekolahOnly();
+  assert.equal(store.lokasiSekolah, null);
+
+  // Verifikasi kembali guru ditolak Absen Datang & Pulang setelah reset kedua
+  await assert.rejects(
+    () =>
+      verifyTeacherLocationWithDeps({
+        fetchSchoolLocation: async () => store.lokasiSekolah,
+        sampleGpsOptions: {
+          geolocation: dummyTeacherGeo.geolocation,
+          timeoutMs: 80,
+          settleMs: 0,
+        },
+      }),
+    (err: unknown) =>
+      err instanceof AbsenLocationCheckError &&
+      err.message ===
+        'Lokasi ceklok belum diatur oleh admin. Absensi belum dapat dilakukan.',
+  );
+
+  // 6. Admin mengatur lokasi baru saat berada di depan pintu kantor (memilih pembacaan terbaik <= 25 m)
+  {
+    const officeGeo = createMockGeo((onSuccess) => {
+      onSuccess({
+        coords: {
+          latitude: officeDoorLat,
+          longitude: officeDoorLng,
+          accuracy: 21,
+        },
+      });
+      setTimeout(() => {
+        onSuccess({
+          coords: {
+            latitude: officeDoorLat,
+            longitude: officeDoorLng,
+            accuracy: 11,
+          },
+        });
+      }, 10);
+    });
+
+    const capturedOffice = await captureSchoolGpsPositionWithWatch({
+      geolocation: officeGeo.geolocation,
+      timeoutMs: 200,
+      settleMs: 30,
+    });
+    assert.equal(capturedOffice.accuracyMeter, 11);
+    assert.equal(capturedOffice.lat, officeDoorLat);
+    assert.equal(capturedOffice.lng, officeDoorLng);
+    assert.deepEqual(officeGeo.state.clearedIds, officeGeo.state.watchIds);
+
+    store.lokasiSekolah = {
+      lat: capturedOffice.lat,
+      lng: capturedOffice.lng,
+      radiusMeter: 15,
+    };
+    assert.equal(store.lokasiSekolah.lat, officeDoorLat);
+    assert.equal(store.lokasiSekolah.lng, officeDoorLng);
+  }
+
+  // 8. Data absensi, absensiLog, dan users tetap tidak tersentuh setelah dua kali reset
+  assert.deepEqual(store.absensi, [
+    { id: 'guru1_2026-12-10', uid: 'guru1', tanggal: '2026-12-10' },
+  ]);
+  assert.deepEqual(store.absensiLog, [
+    { id: 'guru1_2026-12-10_p_1000', absenId: 'guru1_2026-12-10' },
+  ]);
+  assert.deepEqual(store.users, [
+    { uid: 'guru1', role: 'guru', status: 'active' },
+  ]);
+});
+
 
 

@@ -346,12 +346,17 @@ export interface SampleGpsPositionOptions {
   geolocation?: GeolocationLike | null;
   timeoutMs?: number;
   settleMs?: number;
+  maxAccuracyMeter?: number;
+  onPermissionDeniedMessage?: string;
+  onUnavailableMessage?: string;
+  onInaccurateOrTimeoutMessage?: string;
 }
 
 function isValidAbsenGpsReading(
   lat: number,
   lng: number,
   akurasiMeter: number,
+  maxAccuracyMeter: number,
 ): boolean {
   return (
     Number.isFinite(lat) &&
@@ -362,13 +367,14 @@ function isValidAbsenGpsReading(
     lng <= 180 &&
     Number.isFinite(akurasiMeter) &&
     akurasiMeter >= 0 &&
-    akurasiMeter <= MAX_ABSEN_GPS_ACCURACY_METER
+    akurasiMeter <= maxAccuracyMeter
   );
 }
 
 /**
  * Mengambil lokasi GPS berulang dengan watchPosition sampai memperoleh
- * pembacaan terbaik dengan akurasi <= 25 meter atau hingga batas 15 detik.
+ * pembacaan terbaik dengan akurasi <= maxAccuracyMeter (bawaan 25 meter)
+ * atau hingga batas timeout (bawaan 15 detik).
  * Selalu memanggil clearWatch saat berhasil, gagal, maupun timeout.
  */
 export function sampleGpsPositionWithWatch(
@@ -382,6 +388,13 @@ export function sampleGpsPositionWithWatch(
         : null;
   const timeoutMs = options.timeoutMs ?? ABSEN_GPS_TIMEOUT_MS;
   const settleMs = options.settleMs ?? ABSEN_GPS_SETTLE_MS;
+  const maxAccuracyMeter =
+    options.maxAccuracyMeter ?? MAX_ABSEN_GPS_ACCURACY_METER;
+  const permissionDeniedMessage =
+    options.onPermissionDeniedMessage ??
+    ABSEN_LOCATION_PERMISSION_DENIED_MESSAGE;
+  const inaccurateOrTimeoutMessage =
+    options.onInaccurateOrTimeoutMessage ?? ABSEN_GPS_INACCURATE_MESSAGE;
 
   return new Promise((resolve, reject) => {
     if (
@@ -389,7 +402,7 @@ export function sampleGpsPositionWithWatch(
       typeof geolocation.watchPosition !== 'function' ||
       typeof geolocation.clearWatch !== 'function'
     ) {
-      reject(new AbsenLocationCheckError(ABSEN_GPS_INACCURATE_MESSAGE));
+      reject(new AbsenLocationCheckError(inaccurateOrTimeoutMessage));
       return;
     }
 
@@ -438,7 +451,7 @@ export function sampleGpsPositionWithWatch(
         finishSuccess(bestValidReading);
         return;
       }
-      finishError(ABSEN_GPS_INACCURATE_MESSAGE);
+      finishError(inaccurateOrTimeoutMessage);
     }, timeoutMs);
 
     try {
@@ -450,8 +463,10 @@ export function sampleGpsPositionWithWatch(
           const lng = position?.coords?.longitude ?? Number.NaN;
           const akurasiMeter = position?.coords?.accuracy ?? Number.NaN;
 
-          // Abaikan pembacaan tidak valid atau akurasi > 25 meter
-          if (!isValidAbsenGpsReading(lat, lng, akurasiMeter)) {
+          // Abaikan pembacaan tidak valid atau akurasi melebihi batas maksimal
+          if (
+            !isValidAbsenGpsReading(lat, lng, akurasiMeter, maxAccuracyMeter)
+          ) {
             return;
           }
 
@@ -483,7 +498,7 @@ export function sampleGpsPositionWithWatch(
           if (settled) return;
 
           if (geoError?.code === 1) {
-            finishError(ABSEN_LOCATION_PERMISSION_DENIED_MESSAGE);
+            finishError(permissionDeniedMessage);
             return;
           }
 
@@ -492,7 +507,20 @@ export function sampleGpsPositionWithWatch(
             return;
           }
 
-          finishError(mapAbsenGeolocationErrorMessage(geoError?.code));
+          if (geoError?.code === 2 && options.onUnavailableMessage) {
+            finishError(options.onUnavailableMessage);
+            return;
+          }
+
+          if (geoError?.code === 3 && options.onInaccurateOrTimeoutMessage) {
+            finishError(options.onInaccurateOrTimeoutMessage);
+            return;
+          }
+
+          finishError(
+            options.onInaccurateOrTimeoutMessage ??
+              mapAbsenGeolocationErrorMessage(geoError?.code),
+          );
         },
         {
           enableHighAccuracy: true,
@@ -505,7 +533,7 @@ export function sampleGpsPositionWithWatch(
         cleanup();
       }
     } catch {
-      finishError(ABSEN_GPS_INACCURATE_MESSAGE);
+      finishError(inaccurateOrTimeoutMessage);
     }
   });
 }
