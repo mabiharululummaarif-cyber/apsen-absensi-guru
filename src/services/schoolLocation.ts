@@ -1,6 +1,7 @@
 import {
   deleteDoc,
   doc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -16,6 +17,7 @@ import {
   isGpsAccuracyAcceptable,
   mapSchoolLocationCandidateSnapshotData,
   mapSchoolLocationSnapshotData,
+  resetSchoolLocationWithDeps,
   validateSchoolCoordinates,
   validateSchoolRadius,
   type CapturedGpsPosition,
@@ -123,16 +125,24 @@ export function requestCurrentSchoolGpsLocation(): Promise<CapturedGpsPosition> 
 }
 
 export async function resetSchoolLocation(): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    throw new Error('OFFLINE');
-  }
-
   const locationDocRef = doc(
     db,
     SCHOOL_LOCATION_COLLECTION,
     SCHOOL_LOCATION_DOC_ID,
   );
-  await withTimeout(deleteDoc(locationDocRef), SAVE_TIMEOUT_MS);
+
+  await resetSchoolLocationWithDeps({
+    isOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
+    deleteLocationDoc: () =>
+      withTimeout(deleteDoc(locationDocRef), SAVE_TIMEOUT_MS),
+    verifyServerDeleted: async () => {
+      const serverSnap = await withTimeout(
+        getDocFromServer(locationDocRef),
+        SAVE_TIMEOUT_MS,
+      );
+      return !serverSnap.exists();
+    },
+  });
 }
 
 function validateActiveSchoolLocationWrite(

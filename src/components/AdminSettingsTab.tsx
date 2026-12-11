@@ -31,6 +31,8 @@ import {
   formatCoordinate6,
   formatWitaDateTimeLabel,
   getCandidateSourceLabel,
+  getResetLocationErrorMessage,
+  getSaveLocationErrorMessage,
   isGpsAccuracyAcceptable,
   parseRadiusMeterInput,
   promoteSchoolCandidateToActive,
@@ -94,10 +96,6 @@ type ConfirmActionState =
 
 const LOCATION_LOAD_ERROR_MESSAGE =
   'Data lokasi sekolah belum bisa dimuat. Periksa internet lalu coba lagi.';
-const LOCATION_SAVE_ERROR_MESSAGE =
-  'Lokasi sekolah belum tersimpan. Periksa internet lalu coba lagi.';
-const CANDIDATE_SAVE_PERMISSION_ERROR_MESSAGE =
-  'Draf koordinat belum bisa disimpan karena aturan keamanan Firestore terbaru belum diterapkan.';
 const NOTIFICATION_AUTO_DISMISS_MS = 5000;
 
 export default function AdminSettingsTab({
@@ -135,6 +133,7 @@ export default function AdminSettingsTab({
   const [manualVerifyChecked, setManualVerifyChecked] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeletingCandidate, setIsDeletingCandidate] = useState(false);
+  const [resetError, setResetError] = useState('');
   const isSavingRef = useRef(false);
   const isLocatingRef = useRef(false);
 
@@ -177,7 +176,9 @@ export default function AdminSettingsTab({
       onData: (record) => {
         if (!isMounted) return;
         setSavedLocation(record);
-        if (record && !hasEditedRadiusRef.current) {
+        if (record === null) {
+          setResetError('');
+        } else if (!hasEditedRadiusRef.current) {
           setRadiusInput(String(record.radiusMeter));
         }
         setIsLoading(false);
@@ -397,6 +398,7 @@ export default function AdminSettingsTab({
     isSavingRef.current = true;
     setIsSaving(true);
     setNotification(null);
+    setResetError('');
 
     try {
       if (confirmAction.kind === 'save_active_gps') {
@@ -413,6 +415,7 @@ export default function AdminSettingsTab({
         setCapturedPosition(null);
         setGeoError('');
         setRadiusError('');
+        setResetError('');
         setConfirmAction(null);
         setNotification({
           type: 'success',
@@ -430,6 +433,7 @@ export default function AdminSettingsTab({
         hasEditedRadiusRef.current = false;
         setGeoError('');
         setRadiusError('');
+        setResetError('');
         setConfirmAction(null);
         setNotification({
           type: 'success',
@@ -464,6 +468,7 @@ export default function AdminSettingsTab({
         });
         hasEditedRadiusRef.current = false;
         setManualVerifyChecked(false);
+        setResetError('');
         setConfirmAction(null);
         setNotification({
           type: 'success',
@@ -472,6 +477,7 @@ export default function AdminSettingsTab({
       } else if (confirmAction.kind === 'reset_active_location') {
         await resetSchoolLocation();
         hasEditedRadiusRef.current = false;
+        setSavedLocation(null);
         setCapturedPosition(null);
         setManualLatInput('');
         setManualLngInput('');
@@ -479,6 +485,7 @@ export default function AdminSettingsTab({
         setRadiusInput(String(DEFAULT_RADIUS_METER));
         setGeoError('');
         setRadiusError('');
+        setResetError('');
         setConfirmAction(null);
         setNotification({
           type: 'success',
@@ -489,22 +496,19 @@ export default function AdminSettingsTab({
       const actionKind = confirmAction.kind;
       setConfirmAction(null);
       setManualVerifyChecked(false);
-      const isPermissionError =
-        error instanceof Error &&
-        /permission[-_ ]denied|missing or insufficient permissions/i.test(
-          error.message,
-        );
-      setNotification({
-        type: 'error',
-        text:
-          actionKind === 'save_candidate_draft' && isPermissionError
-            ? CANDIDATE_SAVE_PERMISSION_ERROR_MESSAGE
-            : actionKind === 'reset_active_location' && isPermissionError
-              ? 'Reset lokasi ditolak karena aturan keamanan Firestore terbaru belum diterapkan.'
-              : actionKind === 'reset_active_location'
-                ? 'Lokasi sekolah belum berhasil direset. Periksa internet lalu coba lagi.'
-                : LOCATION_SAVE_ERROR_MESSAGE,
-      });
+      if (actionKind === 'reset_active_location') {
+        const message = getResetLocationErrorMessage(error);
+        setResetError(message);
+        setNotification({
+          type: 'error',
+          text: message,
+        });
+      } else {
+        setNotification({
+          type: 'error',
+          text: getSaveLocationErrorMessage(error, actionKind),
+        });
+      }
     } finally {
       isSavingRef.current = false;
       setIsSaving(false);
@@ -659,6 +663,7 @@ export default function AdminSettingsTab({
                   }
                   onClick={() => {
                     setManualVerifyChecked(false);
+                    setResetError('');
                     setConfirmAction({
                       kind: 'reset_active_location',
                       location: savedLocation,
@@ -671,6 +676,29 @@ export default function AdminSettingsTab({
                 </button>
               </div>
             </div>
+
+            {resetError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-2.5 rounded-xl border border-error-border bg-error-bg px-3.5 py-2.5 text-xs sm:text-sm font-bold text-error"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>{resetError}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Tutup pesan gagal reset"
+                  onClick={() => setResetError('')}
+                  className="p-1 rounded-lg hover:bg-black/5 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
 
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div className="rounded-lg bg-bg-surface border border-border-card px-3.5 py-2.5">

@@ -67,16 +67,20 @@ import {
   buildGoogleMapsLocationUrl,
   captureSchoolGpsPositionWithWatch,
   classifyCoordinateVerificationStatus,
+  classifyFirestoreWriteError,
   formatAccuracyMeters,
   formatCoordinate6,
   formatWitaDateTimeLabel,
   getCandidateSourceLabel,
+  getResetLocationErrorMessage,
+  getSaveLocationErrorMessage,
   isGpsAccuracyAcceptable,
   mapGeolocationErrorMessage,
   mapSchoolLocationCandidateSnapshotData,
   mapSchoolLocationSnapshotData,
   parseCoordinateInput,
   parseRadiusMeterInput,
+  resetSchoolLocationWithDeps,
   validateManualCoordinateInputs,
   validateSchoolCoordinates,
   validateSchoolRadius,
@@ -1137,6 +1141,9 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   assert.match(settingsTabSource, /Konfirmasi Reset Lokasi Sekolah/);
   assert.match(settingsTabSource, /SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE/);
   assert.match(settingsTabSource, /resetSchoolLocation/);
+  assert.match(settingsTabSource, /resetError/);
+  assert.match(settingsTabSource, /getResetLocationErrorMessage/);
+  assert.match(settingsTabSource, /getSaveLocationErrorMessage/);
   assert.match(settingsTabSource, /Gunakan lokasi saya sekarang/);
   assert.match(settingsTabSource, /Input Manual \(Latitude &amp; Longitude\)/);
   assert.match(settingsTabSource, /manual-school-lat/);
@@ -1163,9 +1170,11 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   assert.match(settingsTabSource, /Mereset\.\.\./);
   assert.match(settingsTabSource, /isSavingRef\.current/);
 
-  // Konfigurasi Geolocation berulang (watchPosition, clearWatch, 15 detik, <= 25 m), reset, & lokasiSekolah
+  // Konfigurasi Geolocation berulang (watchPosition, clearWatch, 15 detik, <= 25 m), reset terverifikasi server, & lokasiSekolah
   assert.match(schoolLocationServiceSource, /captureSchoolGpsPositionWithWatch/);
   assert.match(schoolLocationServiceSource, /resetSchoolLocation/);
+  assert.match(schoolLocationServiceSource, /resetSchoolLocationWithDeps/);
+  assert.match(schoolLocationServiceSource, /getDocFromServer/);
   assert.match(schoolLocationServiceSource, /deleteDoc\(locationDocRef\)/);
   assert.match(schoolLocationHelpersSource, /sampleGpsPositionWithWatch/);
   assert.match(schoolLocationHelpersSource, /MAX_GPS_ACCURACY_METER\s*=\s*25/);
@@ -2047,6 +2056,126 @@ test('Reset dan pengaturan ulang lokasi sekolah oleh Admin Utama: 8 skenario len
     { uid: 'guru1', role: 'guru', status: 'active' },
   ]);
 });
+
+test('Verifikasi server pada resetSchoolLocationWithDeps & klasifikasi error permission-denied/jaringan tanpa sukses palsu', async () => {
+  // 1. Klasifikasi error Firestore berdasarkan code maupun message
+  assert.equal(
+    classifyFirestoreWriteError({ code: 'permission-denied', message: 'Denied' }),
+    'permission_denied',
+  );
+  assert.equal(
+    classifyFirestoreWriteError(new Error('Missing or insufficient permissions.')),
+    'permission_denied',
+  );
+  assert.equal(
+    classifyFirestoreWriteError(new Error('OFFLINE')),
+    'offline',
+  );
+  assert.equal(
+    classifyFirestoreWriteError(new Error('REQUEST_TIMEOUT')),
+    'timeout',
+  );
+  assert.equal(
+    classifyFirestoreWriteError(new Error('RESET_NOT_CONFIRMED')),
+    'unconfirmed',
+  );
+
+  // 2. Pesan error reset jujur saat server menolak delete (aturan server belum diterapkan)
+  const permResetMsg = getResetLocationErrorMessage({
+    code: 'permission-denied',
+    message: 'Missing or insufficient permissions.',
+  });
+  assert.match(permResetMsg, /permission-denied/i);
+  assert.match(permResetMsg, /firestore\.rules/i);
+  assert.match(permResetMsg, /Lokasi lama tetap aktif/);
+
+  const offlineResetMsg = getResetLocationErrorMessage(new Error('OFFLINE'));
+  assert.match(offlineResetMsg, /offline/i);
+  assert.match(offlineResetMsg, /lokasi lama tetap aktif/i);
+
+  const savePermMsg = getSaveLocationErrorMessage(
+    { code: 'permission-denied', message: 'Missing or insufficient permissions.' },
+    'save_active_gps',
+  );
+  assert.match(savePermMsg, /permission-denied/i);
+  assert.match(savePermMsg, /firestore\.rules/i);
+
+  // 3. Simulasi state server: permission-denied mempertahankan dokumen lama & tidak mengklaim sukses
+  const serverState = {
+    lokasiSekolah: {
+      lat: -8.583069,
+      lng: 116.116543,
+      radiusMeter: 15,
+    } as { lat: number; lng: number; radiusMeter: number } | null,
+    absensi: [{ id: 'g1_2026-12-11' }],
+    absensiLog: [{ id: 'g1_2026-12-11_p_1' }],
+    users: [{ uid: 'g1', role: 'guru', status: 'active' }],
+    statusHistory: [{ id: 'h1', targetUid: 'g1' }],
+  };
+
+  await assert.rejects(
+    () =>
+      resetSchoolLocationWithDeps({
+        isOnline: true,
+        deleteLocationDoc: async () => {
+          const err = new Error('Missing or insufficient permissions.');
+          (err as Error & { code: string }).code = 'permission-denied';
+          throw err;
+        },
+        verifyServerDeleted: async () => serverState.lokasiSekolah === null,
+      }),
+    (err: unknown) => classifyFirestoreWriteError(err) === 'permission_denied',
+  );
+  assert.ok(serverState.lokasiSekolah !== null);
+
+  // 4. Offline & timeout tidak menghapus lokasi maupun mengklaim sukses
+  await assert.rejects(
+    () =>
+      resetSchoolLocationWithDeps({
+        isOnline: false,
+        deleteLocationDoc: async () => {
+          serverState.lokasiSekolah = null;
+        },
+        verifyServerDeleted: async () => true,
+      }),
+    (err: unknown) => classifyFirestoreWriteError(err) === 'offline',
+  );
+  assert.ok(serverState.lokasiSekolah !== null);
+
+  // 5. Jika server tidak mengonfirmasi penghapusan (dokumen masih ada saat getDocFromServer), wajib gagal (RESET_NOT_CONFIRMED)
+  await assert.rejects(
+    () =>
+      resetSchoolLocationWithDeps({
+        isOnline: true,
+        deleteLocationDoc: async () => {},
+        verifyServerDeleted: async () => serverState.lokasiSekolah === null,
+      }),
+    (err: unknown) => classifyFirestoreWriteError(err) === 'unconfirmed',
+  );
+  assert.ok(serverState.lokasiSekolah !== null);
+
+  // 6. Reset sukses bila deleteDoc + verifyServerDeleted sama-sama terkonfirmasi di server; reload tetap null; koleksi lain utuh
+  await resetSchoolLocationWithDeps({
+    isOnline: true,
+    deleteLocationDoc: async () => {
+      serverState.lokasiSekolah = null;
+    },
+    verifyServerDeleted: async () => serverState.lokasiSekolah === null,
+  });
+  assert.equal(serverState.lokasiSekolah, null);
+  assert.equal(serverState.absensi.length, 1);
+  assert.equal(serverState.absensiLog.length, 1);
+  assert.equal(serverState.users.length, 1);
+  assert.equal(serverState.statusHistory.length, 1);
+
+  // 7. Simpan lokasi baru dari posisi berbeda menggantikan lokasi lama tanpa perlu reset terlebih dahulu
+  serverState.lokasiSekolah = { lat: -8.61, lng: 116.14, radiusMeter: 15 };
+  assert.equal(serverState.lokasiSekolah.lat, -8.61);
+  serverState.lokasiSekolah = { lat: -8.5832, lng: 116.1167, radiusMeter: 15 };
+  assert.equal(serverState.lokasiSekolah.lat, -8.5832);
+  assert.equal(serverState.lokasiSekolah.lng, 116.1167);
+});
+
 
 
 

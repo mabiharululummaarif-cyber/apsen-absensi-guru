@@ -312,3 +312,106 @@ export async function captureSchoolGpsPositionWithWatch(
   };
 }
 
+export type SchoolLocationErrorKind =
+  | 'permission_denied'
+  | 'offline'
+  | 'timeout'
+  | 'unconfirmed'
+  | 'unknown';
+
+export function classifyFirestoreWriteError(
+  error: unknown,
+): SchoolLocationErrorKind {
+  const code =
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code.toLowerCase()
+      : '';
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' &&
+          error !== null &&
+          'message' in error &&
+          typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : '';
+
+  if (message === 'OFFLINE') {
+    return 'offline';
+  }
+  if (message === 'REQUEST_TIMEOUT' || code === 'deadline-exceeded') {
+    return 'timeout';
+  }
+  if (message === 'RESET_NOT_CONFIRMED') {
+    return 'unconfirmed';
+  }
+  if (
+    code === 'permission-denied' ||
+    code === 'firestore/permission-denied' ||
+    /permission[-_ ]denied|missing or insufficient permissions/i.test(message)
+  ) {
+    return 'permission_denied';
+  }
+  return 'unknown';
+}
+
+export function getResetLocationErrorMessage(error: unknown): string {
+  switch (classifyFirestoreWriteError(error)) {
+    case 'permission_denied':
+      return 'Reset lokasi sekolah ditolak oleh server Firestore (permission-denied). Aturan keamanan Firestore (firestore.rules) yang aktif di server belum mengizinkan penghapusan /pengaturan/lokasiSekolah sehingga perlu diterapkan ke server terlebih dahulu. Lokasi lama tetap aktif.';
+    case 'offline':
+      return 'Perangkat sedang offline. Reset lokasi sekolah dibatalkan dan lokasi lama tetap aktif.';
+    case 'timeout':
+      return 'Koneksi ke server Firestore habis waktu (timeout). Reset lokasi sekolah belum dikonfirmasi dan lokasi lama tetap aktif.';
+    case 'unconfirmed':
+      return 'Server Firestore belum mengonfirmasi penghapusan /pengaturan/lokasiSekolah. Lokasi lama tetap aktif.';
+    default:
+      return 'Lokasi sekolah belum berhasil direset di server Firestore. Lokasi lama tetap aktif.';
+  }
+}
+
+export function getSaveLocationErrorMessage(
+  error: unknown,
+  actionKind:
+    | 'save_active_gps'
+    | 'save_active_radius'
+    | 'save_candidate_draft'
+    | 'promote_candidate',
+): string {
+  const kind = classifyFirestoreWriteError(error);
+  if (kind === 'permission_denied') {
+    if (actionKind === 'save_candidate_draft') {
+      return 'Draf koordinat belum bisa disimpan karena aturan keamanan Firestore terbaru belum diterapkan di server.';
+    }
+    return 'Penyimpanan lokasi sekolah ditolak oleh server Firestore (permission-denied). Pastikan akun Admin Utama dan aturan keamanan Firestore (firestore.rules) terbaru sudah diterapkan di server.';
+  }
+  if (kind === 'offline') {
+    return 'Perangkat sedang offline. Lokasi sekolah belum tersimpan.';
+  }
+  if (kind === 'timeout') {
+    return 'Koneksi ke server Firestore habis waktu (timeout). Lokasi sekolah belum tersimpan.';
+  }
+  return 'Lokasi sekolah belum tersimpan. Periksa internet lalu coba lagi.';
+}
+
+export async function resetSchoolLocationWithDeps(deps: {
+  isOnline?: boolean;
+  deleteLocationDoc: () => Promise<void>;
+  verifyServerDeleted: () => Promise<boolean>;
+}): Promise<void> {
+  if (deps.isOnline === false) {
+    throw new Error('OFFLINE');
+  }
+
+  await deps.deleteLocationDoc();
+
+  const isDeletedOnServer = await deps.verifyServerDeleted();
+  if (!isDeletedOnServer) {
+    throw new Error('RESET_NOT_CONFIRMED');
+  }
+}
+
+
