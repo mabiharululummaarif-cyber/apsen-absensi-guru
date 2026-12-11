@@ -8,11 +8,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
-  ABSEN_GPS_TIMEOUT_MS,
+  ABSEN_SCHOOL_LOCATION_NOT_CONFIGURED_MESSAGE,
+  AbsenLocationCheckError,
   buildAbsenDocId,
-  evaluateAbsenLocationCheck,
-  mapAbsenGeolocationErrorMessage,
   mapAbsenSnapshotData,
+  verifyTeacherLocationWithDeps,
   type AbsenDatangRecord,
   type AbsenLokasiRecord,
 } from './absensiHelpers';
@@ -41,17 +41,8 @@ export interface SubmitAbsenPulangParams {
   onStageChange?: (stage: AbsenSubmitStage) => void;
 }
 
-export class AbsenLocationCheckError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'AbsenLocationCheckError';
-  }
-}
-
 const ABSEN_REQUEST_TIMEOUT_MS = 15000;
 const ABSEN_RECOVERY_TIMEOUT_MS = 8000;
-const SCHOOL_NOT_CONFIGURED_MESSAGE =
-  'Lokasi sekolah belum diatur oleh admin. Hubungi admin.';
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -82,59 +73,20 @@ async function fetchSchoolLocationForAbsen(): Promise<SchoolLocationRecord> {
     ABSEN_REQUEST_TIMEOUT_MS,
   );
   if (!snap.exists()) {
-    throw new AbsenLocationCheckError(SCHOOL_NOT_CONFIGURED_MESSAGE);
+    throw new AbsenLocationCheckError(
+      ABSEN_SCHOOL_LOCATION_NOT_CONFIGURED_MESSAGE,
+    );
   }
   const mapped = mapSchoolLocationSnapshotData(
     snap.id,
     snap.data() as Record<string, unknown>,
   );
   if (!mapped) {
-    throw new AbsenLocationCheckError(SCHOOL_NOT_CONFIGURED_MESSAGE);
+    throw new AbsenLocationCheckError(
+      ABSEN_SCHOOL_LOCATION_NOT_CONFIGURED_MESSAGE,
+    );
   }
   return mapped;
-}
-
-function requestTeacherGpsPosition(): Promise<{
-  lat: number;
-  lng: number;
-  akurasiMeter: number;
-}> {
-  return new Promise((resolve, reject) => {
-    if (
-      typeof navigator === 'undefined' ||
-      !('geolocation' in navigator) ||
-      typeof navigator.geolocation?.getCurrentPosition !== 'function'
-    ) {
-      reject(
-        new AbsenLocationCheckError(
-          'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.',
-        ),
-      );
-      return;
-    }
-
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        resolve({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          akurasiMeter: position.coords.accuracy,
-        });
-      },
-      (geoError) => {
-        reject(
-          new AbsenLocationCheckError(
-            mapAbsenGeolocationErrorMessage(geoError?.code),
-          ),
-        );
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: ABSEN_GPS_TIMEOUT_MS,
-        maximumAge: 0,
-      },
-    );
-  });
 }
 
 async function verifyTeacherWithinSchoolLocation(): Promise<AbsenLokasiRecord> {
@@ -142,27 +94,9 @@ async function verifyTeacherWithinSchoolLocation(): Promise<AbsenLokasiRecord> {
     throw new Error('OFFLINE');
   }
 
-  // (a) Baca pengaturan/lokasiSekolah terlebih dahulu dari server
-  const schoolLocation = await fetchSchoolLocationForAbsen();
-
-  // (b) Minta lokasi perangkat dengan akurasi tinggi, timeout 20 detik, tanpa cache
-  const teacherCoords = await requestTeacherGpsPosition();
-
-  // (c) & (d) Evaluasi akurasi <= 100 m dan jarak <= radiusMeter
-  const evaluation = evaluateAbsenLocationCheck({
-    userLat: teacherCoords.lat,
-    userLng: teacherCoords.lng,
-    akurasiMeter: teacherCoords.akurasiMeter,
-    schoolLat: schoolLocation.lat,
-    schoolLng: schoolLocation.lng,
-    radiusMeter: schoolLocation.radiusMeter,
+  return verifyTeacherLocationWithDeps({
+    fetchSchoolLocation: fetchSchoolLocationForAbsen,
   });
-
-  if (!evaluation.ok) {
-    throw new AbsenLocationCheckError(evaluation.message);
-  }
-
-  return evaluation.lokasi;
 }
 
 export async function fetchAbsenDatangFromServer(

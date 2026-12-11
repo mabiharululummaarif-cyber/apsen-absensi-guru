@@ -235,7 +235,7 @@
           "properties": {
             "lat": { "type": "number", "minimum": -90, "maximum": 90 },
             "lng": { "type": "number", "minimum": -180, "maximum": 180 },
-            "akurasiMeter": { "type": "number", "minimum": 0, "maximum": 100 }
+            "akurasiMeter": { "type": "number", "minimum": 0, "maximum": 25 }
           },
           "required": ["lat", "lng", "akurasiMeter"]
         },
@@ -245,7 +245,7 @@
           "properties": {
             "lat": { "type": "number", "minimum": -90, "maximum": 90 },
             "lng": { "type": "number", "minimum": -180, "maximum": 180 },
-            "akurasiMeter": { "type": "number", "minimum": 0, "maximum": 100 }
+            "akurasiMeter": { "type": "number", "minimum": 0, "maximum": 25 }
           },
           "required": ["lat", "lng", "akurasiMeter"]
         }
@@ -366,8 +366,8 @@
         },
         "radiusMeter": {
           "type": "number",
-          "description": "Radius toleransi lokasi sekolah dalam meter (50 sampai 500).",
-          "minimum": 50,
+          "description": "Radius toleransi lokasi sekolah dalam meter (15 sampai 500).",
+          "minimum": 15,
           "maximum": 500
         },
         "diaturOlehUid": {

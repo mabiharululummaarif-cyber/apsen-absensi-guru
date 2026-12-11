@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { auth, db } from '../firebase';
 import {
+  ABSEN_CHECKING_LOCATION_MESSAGE,
+  ABSEN_LOCATION_MATCHED_MESSAGE,
   AbsenLocationCheckError,
   buildAbsenDocId,
   buildAbsenDocSignature,
@@ -251,6 +253,12 @@ export default function Dashboard({
         tanggal: todayDateKey,
         onStageChange: (stage) => {
           setDatangStage(stage);
+          if (stage === 'saving') {
+            setNotification({
+              type: 'success',
+              text: ABSEN_LOCATION_MATCHED_MESSAGE,
+            });
+          }
         },
       });
       const savedSig = buildAbsenDocSignature(savedRecord);
@@ -355,6 +363,12 @@ export default function Dashboard({
         tanggal: todayDateKey,
         onStageChange: (stage) => {
           setPulangStage(stage);
+          if (stage === 'saving') {
+            setNotification({
+              type: 'success',
+              text: ABSEN_LOCATION_MATCHED_MESSAGE,
+            });
+          }
         },
       });
       const savedSig = buildAbsenDocSignature(savedRecord);
@@ -667,7 +681,7 @@ export default function Dashboard({
                   <span>
                     {isSubmittingAbsen
                       ? datangStage === 'checking_location'
-                        ? 'Mengecek lokasi...'
+                        ? ABSEN_CHECKING_LOCATION_MESSAGE
                         : 'Menyimpan...'
                       : 'Absen Datang'}
                   </span>
@@ -695,7 +709,7 @@ export default function Dashboard({
                     <span>
                       {isSubmittingPulang
                         ? pulangStage === 'checking_location'
-                          ? 'Mengecek lokasi...'
+                          ? ABSEN_CHECKING_LOCATION_MESSAGE
                           : 'Menyimpan...'
                         : 'Absen Pulang'}
                     </span>

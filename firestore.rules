@@ -224,7 +224,7 @@ service cloud.firestore {
         && loc.lng <= 180
         && loc.akurasiMeter is number
         && loc.akurasiMeter >= 0
-        && loc.akurasiMeter <= 100;
+        && loc.akurasiMeter <= 25;
     }
 
     function isWithinSchoolRadius(loc) {
@@ -378,7 +378,7 @@ service cloud.firestore {
         && data.lng >= -180
         && data.lng <= 180
         && data.radiusMeter is number
-        && data.radiusMeter >= 50
+        && data.radiusMeter >= 15
         && data.radiusMeter <= 500
         && isValidId(data.diaturOlehUid)
         && data.diaturOlehEmail is string

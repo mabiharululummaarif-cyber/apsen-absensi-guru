@@ -536,8 +536,8 @@ export default function AdminSettingsTab({
               className="w-full h-11 px-3.5 rounded-xl border border-border-input bg-bg-surface text-sm font-bold text-heading tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary disabled:opacity-60"
             />
             <p className="text-xs font-semibold text-text-muted">
-              Bawaan {DEFAULT_RADIUS_METER} meter (minimal {MIN_RADIUS_METER} m,
-              maksimal {MAX_RADIUS_METER} m).
+              Rekomendasi ceklok {DEFAULT_RADIUS_METER} meter (minimal{' '}
+              {MIN_RADIUS_METER} m, maksimal {MAX_RADIUS_METER} m).
             </p>
             {(radiusError || (hasEditedRadiusRef.current && currentRadiusValidationError)) && (
               <p role="alert" className="text-xs font-bold text-error">

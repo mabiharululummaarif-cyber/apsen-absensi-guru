@@ -2,9 +2,22 @@ import { toMillis } from './accountStatusHelpers';
 
 export const WITA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
-export const MAX_ABSEN_GPS_ACCURACY_METER = 100;
-export const ABSEN_GPS_TIMEOUT_MS = 20000;
+export const MAX_ABSEN_GPS_ACCURACY_METER = 25;
+export const ABSEN_GPS_TIMEOUT_MS = 15000;
+export const ABSEN_GPS_SETTLE_MS = 1500;
 export const EARTH_RADIUS_METERS = 6371000;
+
+export const ABSEN_CHECKING_LOCATION_MESSAGE = 'Mengecek lokasi...';
+export const ABSEN_LOCATION_MATCHED_MESSAGE =
+  'Lokasi sesuai. Silakan lanjutkan absensi.';
+export const ABSEN_OUTSIDE_RADIUS_MESSAGE =
+  'Anda berada di luar area ceklok. Silakan mendekat ke titik absensi di depan kantor.';
+export const ABSEN_GPS_INACCURATE_MESSAGE =
+  'Lokasi belum cukup akurat. Silakan aktifkan GPS dan coba kembali di area terbuka.';
+export const ABSEN_LOCATION_PERMISSION_DENIED_MESSAGE =
+  'Izin akses lokasi diperlukan untuk melakukan absensi. Silakan aktifkan izin lokasi.';
+export const ABSEN_SCHOOL_LOCATION_NOT_CONFIGURED_MESSAGE =
+  'Lokasi ceklok belum diatur oleh admin. Absensi belum dapat dilakukan.';
 
 export interface AbsenLokasiRecord {
   lat: number;
@@ -218,6 +231,7 @@ export type AbsenLocationCheckResult =
   | {
       ok: true;
       distanceMeter: number;
+      message: string;
       lokasi: AbsenLokasiRecord;
     }
   | {
@@ -247,7 +261,7 @@ export function evaluateAbsenLocationCheck(params: {
   ) {
     return {
       ok: false,
-      message: 'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.',
+      message: ABSEN_GPS_INACCURATE_MESSAGE,
     };
   }
 
@@ -258,8 +272,7 @@ export function evaluateAbsenLocationCheck(params: {
   ) {
     return {
       ok: false,
-      message:
-        'Sinyal lokasi kurang akurat. Coba di tempat terbuka lalu ulangi.',
+      message: ABSEN_GPS_INACCURATE_MESSAGE,
     };
   }
 
@@ -274,13 +287,14 @@ export function evaluateAbsenLocationCheck(params: {
     return {
       ok: false,
       distanceMeter,
-      message: `Kamu berada sekitar ${Math.round(distanceMeter)} meter dari sekolah. Absen hanya bisa dilakukan di sekolah (radius ${Math.round(radiusMeter)} meter).`,
+      message: ABSEN_OUTSIDE_RADIUS_MESSAGE,
     };
   }
 
   return {
     ok: true,
     distanceMeter,
+    message: ABSEN_LOCATION_MATCHED_MESSAGE,
     lokasi: {
       lat: userLat,
       lng: userLng,
@@ -291,8 +305,241 @@ export function evaluateAbsenLocationCheck(params: {
 
 export function mapAbsenGeolocationErrorMessage(code?: number): string {
   if (code === 1) {
-    return 'Izin lokasi dimatikan. Nyalakan izin lokasi untuk Apsen di pengaturan browser, lalu coba lagi.';
+    return ABSEN_LOCATION_PERMISSION_DENIED_MESSAGE;
   }
-  return 'Lokasi belum bisa dibaca. Nyalakan GPS lalu coba lagi.';
+  return ABSEN_GPS_INACCURATE_MESSAGE;
+}
+
+export class AbsenLocationCheckError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AbsenLocationCheckError';
+  }
+}
+
+export interface GeolocationPositionLike {
+  coords: {
+    latitude: number;
+    longitude: number;
+    accuracy: number;
+  };
+}
+
+export interface GeolocationErrorLike {
+  code?: number;
+}
+
+export interface GeolocationLike {
+  watchPosition: (
+    successCallback: (position: GeolocationPositionLike) => void,
+    errorCallback?: (error: GeolocationErrorLike) => void,
+    options?: {
+      enableHighAccuracy?: boolean;
+      maximumAge?: number;
+      timeout?: number;
+    },
+  ) => number;
+  clearWatch: (watchId: number) => void;
+}
+
+export interface SampleGpsPositionOptions {
+  geolocation?: GeolocationLike | null;
+  timeoutMs?: number;
+  settleMs?: number;
+}
+
+function isValidAbsenGpsReading(
+  lat: number,
+  lng: number,
+  akurasiMeter: number,
+): boolean {
+  return (
+    Number.isFinite(lat) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    Number.isFinite(lng) &&
+    lng >= -180 &&
+    lng <= 180 &&
+    Number.isFinite(akurasiMeter) &&
+    akurasiMeter >= 0 &&
+    akurasiMeter <= MAX_ABSEN_GPS_ACCURACY_METER
+  );
+}
+
+/**
+ * Mengambil lokasi GPS berulang dengan watchPosition sampai memperoleh
+ * pembacaan terbaik dengan akurasi <= 25 meter atau hingga batas 15 detik.
+ * Selalu memanggil clearWatch saat berhasil, gagal, maupun timeout.
+ */
+export function sampleGpsPositionWithWatch(
+  options: SampleGpsPositionOptions = {},
+): Promise<AbsenLokasiRecord> {
+  const geolocation =
+    options.geolocation !== undefined
+      ? options.geolocation
+      : typeof navigator !== 'undefined' && 'geolocation' in navigator
+        ? (navigator.geolocation as GeolocationLike)
+        : null;
+  const timeoutMs = options.timeoutMs ?? ABSEN_GPS_TIMEOUT_MS;
+  const settleMs = options.settleMs ?? ABSEN_GPS_SETTLE_MS;
+
+  return new Promise((resolve, reject) => {
+    if (
+      !geolocation ||
+      typeof geolocation.watchPosition !== 'function' ||
+      typeof geolocation.clearWatch !== 'function'
+    ) {
+      reject(new AbsenLocationCheckError(ABSEN_GPS_INACCURATE_MESSAGE));
+      return;
+    }
+
+    let settled = false;
+    let watchId: number | null = null;
+    let overallTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let bestValidReading: AbsenLokasiRecord | null = null;
+
+    const cleanup = () => {
+      if (overallTimer !== null) {
+        clearTimeout(overallTimer);
+        overallTimer = null;
+      }
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (watchId !== null) {
+        const activeWatchId = watchId;
+        watchId = null;
+        try {
+          geolocation.clearWatch(activeWatchId);
+        } catch {
+          // Abaikan error pembersihan watchId
+        }
+      }
+    };
+
+    const finishSuccess = (reading: AbsenLokasiRecord) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(reading);
+    };
+
+    const finishError = (message: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new AbsenLocationCheckError(message));
+    };
+
+    overallTimer = setTimeout(() => {
+      if (bestValidReading) {
+        finishSuccess(bestValidReading);
+        return;
+      }
+      finishError(ABSEN_GPS_INACCURATE_MESSAGE);
+    }, timeoutMs);
+
+    try {
+      const startedWatchId = geolocation.watchPosition(
+        (position) => {
+          if (settled) return;
+
+          const lat = position?.coords?.latitude ?? Number.NaN;
+          const lng = position?.coords?.longitude ?? Number.NaN;
+          const akurasiMeter = position?.coords?.accuracy ?? Number.NaN;
+
+          // Abaikan pembacaan tidak valid atau akurasi > 25 meter
+          if (!isValidAbsenGpsReading(lat, lng, akurasiMeter)) {
+            return;
+          }
+
+          if (
+            !bestValidReading ||
+            akurasiMeter < bestValidReading.akurasiMeter
+          ) {
+            bestValidReading = {
+              lat,
+              lng,
+              akurasiMeter,
+            };
+          }
+
+          if (settleMs <= 0) {
+            finishSuccess(bestValidReading);
+            return;
+          }
+
+          if (settleTimer === null) {
+            settleTimer = setTimeout(() => {
+              if (bestValidReading) {
+                finishSuccess(bestValidReading);
+              }
+            }, settleMs);
+          }
+        },
+        (geoError) => {
+          if (settled) return;
+
+          if (geoError?.code === 1) {
+            finishError(ABSEN_LOCATION_PERMISSION_DENIED_MESSAGE);
+            return;
+          }
+
+          if (bestValidReading) {
+            finishSuccess(bestValidReading);
+            return;
+          }
+
+          finishError(mapAbsenGeolocationErrorMessage(geoError?.code));
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+        },
+      );
+
+      watchId = startedWatchId;
+      if (settled) {
+        cleanup();
+      }
+    } catch {
+      finishError(ABSEN_GPS_INACCURATE_MESSAGE);
+    }
+  });
+}
+
+export async function verifyTeacherLocationWithDeps(deps: {
+  fetchSchoolLocation: () => Promise<{
+    lat: number;
+    lng: number;
+    radiusMeter: number;
+  } | null>;
+  sampleGpsOptions?: SampleGpsPositionOptions;
+}): Promise<AbsenLokasiRecord> {
+  const schoolLocation = await deps.fetchSchoolLocation();
+  if (!schoolLocation) {
+    throw new AbsenLocationCheckError(
+      ABSEN_SCHOOL_LOCATION_NOT_CONFIGURED_MESSAGE,
+    );
+  }
+
+  const teacherCoords = await sampleGpsPositionWithWatch(deps.sampleGpsOptions);
+
+  const evaluation = evaluateAbsenLocationCheck({
+    userLat: teacherCoords.lat,
+    userLng: teacherCoords.lng,
+    akurasiMeter: teacherCoords.akurasiMeter,
+    schoolLat: schoolLocation.lat,
+    schoolLng: schoolLocation.lng,
+    radiusMeter: schoolLocation.radiusMeter,
+  });
+
+  if (!evaluation.ok) {
+    throw new AbsenLocationCheckError(evaluation.message);
+  }
+
+  return evaluation.lokasi;
 }
 

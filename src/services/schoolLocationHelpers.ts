@@ -3,10 +3,10 @@ import { toMillis } from './accountStatusHelpers';
 export const SCHOOL_LOCATION_COLLECTION = 'pengaturan';
 export const SCHOOL_LOCATION_DOC_ID = 'lokasiSekolah';
 
-export const DEFAULT_RADIUS_METER = 150;
-export const MIN_RADIUS_METER = 50;
+export const DEFAULT_RADIUS_METER = 15;
+export const MIN_RADIUS_METER = 15;
 export const MAX_RADIUS_METER = 500;
-export const MAX_GPS_ACCURACY_METER = 50;
+export const MAX_GPS_ACCURACY_METER = 15;
 export const GPS_TIMEOUT_MS = 20000;
 
 export const SCHOOL_LOCATION_CONFIRMATION_MESSAGE =

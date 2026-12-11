@@ -31,7 +31,7 @@ const DEMO_PROJECT_ID = 'demo-apsen-rules-test';
 const ADMIN_EMAIL = 'mabiharululummaarif321@gmail.com';
 const DEFAULT_SCHOOL_LAT = -8.583069;
 const DEFAULT_SCHOOL_LNG = 116.116543;
-const DEFAULT_SCHOOL_RADIUS = 150;
+const DEFAULT_SCHOOL_RADIUS = 15;
 const VALID_ABSEN_LOKASI = {
   lat: -8.58315,
   lng: 116.116543,
@@ -703,8 +703,8 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 2. Setelah lokasi sekolah diatur (radius 150 m):
-    await seedSchoolLocation(DEFAULT_SCHOOL_LAT, DEFAULT_SCHOOL_LNG, 150);
+    // 2. Setelah lokasi sekolah diatur (radius ceklok 15 m):
+    await seedSchoolLocation(DEFAULT_SCHOOL_LAT, DEFAULT_SCHOOL_LNG, 15);
 
     // 2a. Datang tanpa lokasiDatang ditolak
     await assertFails(
@@ -717,7 +717,21 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 2b. Datang dengan akurasi > 100 m atau negatif ditolak
+    // 2b. Datang dengan akurasi > 25 m atau negatif ditolak
+    await assertFails(
+      setDoc(doc(guruDb, 'absensi', absenId), {
+        uid,
+        namaLengkap: 'Rina Marlina, S.Pd.',
+        email: 'rina@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 26,
+        },
+      }),
+    );
     await assertFails(
       setDoc(doc(guruDb, 'absensi', absenId), {
         uid,
@@ -747,7 +761,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 2c. Datang dengan jarak terlalu jauh (~222 m > 150 m) ditolak
+    // 2c. Datang dengan akurasi baik 10 m tetapi jarak di luar radius ceklok (~20 m > 15 m) ditolak
     await assertFails(
       setDoc(doc(guruDb, 'absensi', absenId), {
         uid,
@@ -756,9 +770,9 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
         lokasiDatang: {
-          lat: DEFAULT_SCHOOL_LAT + 0.002,
+          lat: DEFAULT_SCHOOL_LAT + 0.00018,
           lng: DEFAULT_SCHOOL_LNG,
-          akurasiMeter: 12,
+          akurasiMeter: 10,
         },
       }),
     );
@@ -780,7 +794,7 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 2e. Datang tepat batas akurasi 100 m & dalam radius 150 m diterima
+    // 2e. Datang tepat batas akurasi 25 m & dalam radius ceklok (~12 m <= 15 m) diterima
     await assertSucceeds(
       setDoc(doc(guruDb, 'absensi', absenId), {
         uid,
@@ -789,9 +803,9 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
         tanggal: todayWita,
         waktuDatang: serverTimestamp(),
         lokasiDatang: {
-          lat: DEFAULT_SCHOOL_LAT + 0.0008,
+          lat: DEFAULT_SCHOOL_LAT + 0.000108,
           lng: DEFAULT_SCHOOL_LNG,
-          akurasiMeter: 100,
+          akurasiMeter: 25,
         },
       }),
     );
@@ -803,7 +817,17 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 3b. Pulang dengan akurasi > 100 m ditolak
+    // 3b. Pulang dengan akurasi > 25 m ditolak
+    await assertFails(
+      updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: {
+          lat: DEFAULT_SCHOOL_LAT,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 26,
+        },
+      }),
+    );
     await assertFails(
       updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
         waktuPulang: serverTimestamp(),
@@ -815,14 +839,14 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 3c. Pulang dengan jarak terlalu jauh (> 150 m) ditolak
+    // 3c. Pulang dengan akurasi baik 10 m tetapi jarak di luar radius ceklok (~20 m > 15 m) ditolak
     await assertFails(
       updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
         waktuPulang: serverTimestamp(),
         lokasiPulang: {
-          lat: DEFAULT_SCHOOL_LAT - 0.002,
+          lat: DEFAULT_SCHOOL_LAT - 0.00018,
           lng: DEFAULT_SCHOOL_LNG,
-          akurasiMeter: 15,
+          akurasiMeter: 10,
         },
       }),
     );
@@ -853,11 +877,15 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
 
-    // 3f. Pulang sah diterima
+    // 3f. Pulang sah (~12 m <= 15 m, akurasi 10 m <= 25 m) diterima
     await assertSucceeds(
       updateDoc(doc(pulangGuruDb, 'absensi', alreadyCheckedInId), {
         waktuPulang: serverTimestamp(),
-        lokasiPulang: VALID_ABSEN_LOKASI,
+        lokasiPulang: {
+          lat: DEFAULT_SCHOOL_LAT + 0.000108,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 10,
+        },
       }),
     );
   });
@@ -1457,12 +1485,12 @@ describe('Firestore Security Rules Runtime: Pengaturan Lokasi Sekolah /pengatura
       })
       .firestore();
 
-    // Admin create /pengaturan/lokasiSekolah dengan tepat 6 field
+    // Admin create /pengaturan/lokasiSekolah dengan tepat 6 field (batas minimal radius 15 m)
     await assertSucceeds(
       setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), {
         lat: -8.583069,
         lng: 116.116543,
-        radiusMeter: 150,
+        radiusMeter: 15,
         diaturOlehUid: adminUid,
         diaturOlehEmail: ADMIN_EMAIL,
         diaturPada: serverTimestamp(),
@@ -1473,7 +1501,7 @@ describe('Firestore Security Rules Runtime: Pengaturan Lokasi Sekolah /pengatura
     const adminSnap = await assertSucceeds(
       getDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')),
     );
-    assert.equal(adminSnap.data()?.radiusMeter, 150);
+    assert.equal(adminSnap.data()?.radiusMeter, 15);
 
     const guruSnap = await assertSucceeds(
       getDoc(doc(guruActiveDb, 'pengaturan', 'lokasiSekolah')),
@@ -1648,7 +1676,7 @@ describe('Firestore Security Rules Runtime: Pengaturan Lokasi Sekolah /pengatura
       {
         lat: -8.583069,
         lng: 116.116543,
-        radiusMeter: 49,
+        radiusMeter: 14,
         diaturOlehUid: adminUid,
         diaturOlehEmail: ADMIN_EMAIL,
         diaturPada: serverTimestamp(),
