@@ -63,8 +63,10 @@ import {
   POOR_GPS_ACCURACY_WARNING,
   SCHOOL_CANDIDATE_CONFIRMATION_MESSAGE,
   SCHOOL_LOCATION_CONFIRMATION_MESSAGE,
+  SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE,
   SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE,
   buildGoogleMapsLocationUrl,
+  buildRadiusOnlyUpdateCoordinates,
   captureSchoolGpsPositionWithWatch,
   classifyCoordinateVerificationStatus,
   classifyFirestoreWriteError,
@@ -967,7 +969,7 @@ test('Koreksi Absen admin: ID deterministik absensiLog, validasi alasan 3-500 ka
 });
 
 test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan aturan /pengaturan/lokasiSekolah', () => {
-  assert.equal(DEFAULT_RADIUS_METER, 15);
+  assert.equal(DEFAULT_RADIUS_METER, 50);
   assert.equal(MIN_RADIUS_METER, 15);
   assert.equal(MAX_RADIUS_METER, 500);
   assert.equal(MAX_GPS_ACCURACY_METER, 25);
@@ -1154,6 +1156,13 @@ test('Pengaturan Lokasi Sekolah: helper GPS/radius, tab Pengaturan admin, dan at
   assert.match(POOR_GPS_ACCURACY_WARNING, /lebih dari 25 meter/i);
   assert.match(POOR_GPS_ACCURACY_WARNING, /belum memadai/i);
   assert.match(SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE, /belum diatur/i);
+  assert.match(settingsTabSource, /Radius Aktif/);
+  assert.match(settingsTabSource, /SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE/);
+  assert.match(settingsTabSource, /buildRadiusOnlyUpdateCoordinates/);
+  assert.equal(
+    SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE,
+    'Radius area ceklok sementara 50 meter. Guru dapat melakukan absensi selama berada dalam area yang ditentukan.',
+  );
   assert.match(settingsTabSource, /Radius \(meter\)/);
   assert.match(settingsTabSource, /Simpan Lokasi Sekolah/);
   assert.match(settingsTabSource, /SCHOOL_LOCATION_CONFIRMATION_MESSAGE/);
@@ -2169,12 +2178,158 @@ test('Verifikasi server pada resetSchoolLocationWithDeps & klasifikasi error per
   assert.equal(serverState.statusHistory.length, 1);
 
   // 7. Simpan lokasi baru dari posisi berbeda menggantikan lokasi lama tanpa perlu reset terlebih dahulu
-  serverState.lokasiSekolah = { lat: -8.61, lng: 116.14, radiusMeter: 15 };
+  serverState.lokasiSekolah = { lat: -8.61, lng: 116.14, radiusMeter: 50 };
   assert.equal(serverState.lokasiSekolah.lat, -8.61);
-  serverState.lokasiSekolah = { lat: -8.5832, lng: 116.1167, radiusMeter: 15 };
+  serverState.lokasiSekolah = { lat: -8.5832, lng: 116.1167, radiusMeter: 50 };
   assert.equal(serverState.lokasiSekolah.lat, -8.5832);
   assert.equal(serverState.lokasiSekolah.lng, 116.1167);
 });
+
+test('Penyesuaian area ceklok tahap awal (radius sementara 50 m, akurasi maks 25 m): 7 skenario lengkap Datang & Pulang', async () => {
+  const schoolLat = -8.583069;
+  const schoolLng = 116.116543;
+  const initialLocation = {
+    lat: schoolLat,
+    lng: schoolLng,
+    radiusMeter: 15,
+  };
+
+  // 7. Memperbarui radius menjadi 50 meter tidak mengubah koordinat sekolah yang sudah tersimpan
+  const updatedLocation = buildRadiusOnlyUpdateCoordinates(initialLocation, 50);
+  assert.deepEqual(updatedLocation, {
+    lat: schoolLat,
+    lng: schoolLng,
+    radiusMeter: 50,
+  });
+  assert.equal(validateSchoolRadius(updatedLocation.radiusMeter), '');
+
+  const createMockGeo = (lat: number, lng: number, accuracy: number) => {
+    const state = { clearedIds: [] as number[], watchIds: [] as number[] };
+    let nextId = 500;
+    const geolocation: GeolocationLike = {
+      watchPosition: (onSuccess) => {
+        const id = ++nextId;
+        state.watchIds.push(id);
+        onSuccess({ coords: { latitude: lat, longitude: lng, accuracy } });
+        return id;
+      },
+      clearWatch: (id) => {
+        state.clearedIds.push(id);
+      },
+    };
+    return { geolocation, state };
+  };
+
+  const runDatangAndPulang = async (
+    lat: number,
+    lng: number,
+    accuracy: number,
+  ) => {
+    const mock = createMockGeo(lat, lng, accuracy);
+    const datang = await verifyTeacherLocationWithDeps({
+      fetchSchoolLocation: async () => updatedLocation,
+      sampleGpsOptions: { geolocation: mock.geolocation, timeoutMs: 80, settleMs: 0 },
+    });
+    const pulang = await verifyTeacherLocationWithDeps({
+      fetchSchoolLocation: async () => updatedLocation,
+      sampleGpsOptions: { geolocation: mock.geolocation, timeoutMs: 80, settleMs: 0 },
+    });
+    assert.deepEqual(mock.state.clearedIds, mock.state.watchIds);
+    return { datang, pulang };
+  };
+
+  // 1. Posisi ~10 meter: diterima untuk Absen Datang dan Absen Pulang
+  const lat10m = schoolLat + 0.0000899;
+  const dist10 = calculateEquirectangularDistanceMeters(
+    lat10m,
+    schoolLng,
+    schoolLat,
+    schoolLng,
+  );
+  assert.ok(dist10 > 9.5 && dist10 < 10.5, `Harus ~10 m, didapat ${dist10}`);
+  const res10 = await runDatangAndPulang(lat10m, schoolLng, 15);
+  assert.equal(res10.datang.lat, lat10m);
+  assert.equal(res10.pulang.lat, lat10m);
+
+  // 2. Posisi ~30 meter: diterima untuk Absen Datang dan Absen Pulang
+  const lat30m = schoolLat + 0.0002697;
+  const dist30 = calculateEquirectangularDistanceMeters(
+    lat30m,
+    schoolLng,
+    schoolLat,
+    schoolLng,
+  );
+  assert.ok(dist30 > 29.5 && dist30 < 30.5, `Harus ~30 m, didapat ${dist30}`);
+  const res30 = await runDatangAndPulang(lat30m, schoolLng, 15);
+  assert.equal(res30.datang.lat, lat30m);
+  assert.equal(res30.pulang.lat, lat30m);
+
+  // 3. Posisi batas 50 meter (<= 50 m): diterima untuk Absen Datang dan Absen Pulang
+  const lat50m = schoolLat + 0.00044966;
+  const dist50 = calculateEquirectangularDistanceMeters(
+    lat50m,
+    schoolLng,
+    schoolLat,
+    schoolLng,
+  );
+  assert.ok(dist50 >= 49.9 && dist50 <= 50.0, `Harus batas 50 m, didapat ${dist50}`);
+  const res50 = await runDatangAndPulang(lat50m, schoolLng, 25);
+  assert.equal(res50.datang.lat, lat50m);
+  assert.equal(res50.pulang.lat, lat50m);
+
+  // 4. Posisi > 50 meter (~55.6 m): ditolak untuk Absen Datang dan Absen Pulang
+  const latOver50m = schoolLat + 0.0005;
+  const distOver50 = calculateEquirectangularDistanceMeters(
+    latOver50m,
+    schoolLng,
+    schoolLat,
+    schoolLng,
+  );
+  assert.ok(distOver50 > 50, `Harus > 50 m, didapat ${distOver50}`);
+  for (const action of ['datang', 'pulang'] as const) {
+    const mock = createMockGeo(latOver50m, schoolLng, 10);
+    await assert.rejects(
+      () =>
+        verifyTeacherLocationWithDeps({
+          fetchSchoolLocation: async () => updatedLocation,
+          sampleGpsOptions: {
+            geolocation: mock.geolocation,
+            timeoutMs: 80,
+            settleMs: 0,
+          },
+        }),
+      (err: unknown) =>
+        err instanceof AbsenLocationCheckError &&
+        err.message ===
+          'Anda berada di luar area ceklok. Silakan mendekat ke titik absensi di depan kantor.',
+      `Aksi ${action} pada jarak > 50 m wajib ditolak`,
+    );
+    assert.deepEqual(mock.state.clearedIds, mock.state.watchIds);
+  }
+
+  // 5. Akurasi GPS > 25 meter (26 m) meski di jarak 10 m: ditolak untuk Absen Datang dan Absen Pulang
+  for (const action of ['datang', 'pulang'] as const) {
+    const mock = createMockGeo(lat10m, schoolLng, 26);
+    await assert.rejects(
+      () =>
+        verifyTeacherLocationWithDeps({
+          fetchSchoolLocation: async () => updatedLocation,
+          sampleGpsOptions: {
+            geolocation: mock.geolocation,
+            timeoutMs: 60,
+            settleMs: 0,
+          },
+        }),
+      (err: unknown) =>
+        err instanceof AbsenLocationCheckError &&
+        err.message ===
+          'Lokasi belum cukup akurat. Silakan aktifkan GPS dan coba kembali di area terbuka.',
+      `Aksi ${action} dengan akurasi > 25 m wajib ditolak`,
+    );
+    assert.deepEqual(mock.state.clearedIds, mock.state.watchIds);
+  }
+});
+
 
 
 

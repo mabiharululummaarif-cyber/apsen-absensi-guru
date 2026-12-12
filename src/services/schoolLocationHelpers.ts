@@ -9,13 +9,15 @@ export const SCHOOL_LOCATION_COLLECTION = 'pengaturan';
 export const SCHOOL_LOCATION_DOC_ID = 'lokasiSekolah';
 export const SCHOOL_CANDIDATE_DOC_ID = 'kandidatLokasiSekolah';
 
-export const DEFAULT_RADIUS_METER = 15;
+export const DEFAULT_RADIUS_METER = 50;
 export const MIN_RADIUS_METER = 15;
 export const MAX_RADIUS_METER = 500;
 export const MAX_GPS_ACCURACY_METER = 25;
 export const MAX_CANDIDATE_GPS_ACCURACY_METER = 100000;
 export const GPS_TIMEOUT_MS = 15000;
 
+export const SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE =
+  'Radius area ceklok sementara 50 meter. Guru dapat melakukan absensi selama berada dalam area yang ditentukan.';
 export const SCHOOL_LOCATION_CONFIRMATION_MESSAGE =
   'Lokasi ini akan menjadi acuan absen guru. Pastikan titik yang dipilih sudah sesuai. Lanjutkan?';
 export const SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE =
@@ -413,5 +415,17 @@ export async function resetSchoolLocationWithDeps(deps: {
     throw new Error('RESET_NOT_CONFIRMED');
   }
 }
+
+export function buildRadiusOnlyUpdateCoordinates(
+  existingLocation: Pick<SchoolLocationRecord, 'lat' | 'lng'>,
+  nextRadiusMeter: number,
+): { lat: number; lng: number; radiusMeter: number } {
+  return {
+    lat: existingLocation.lat,
+    lng: existingLocation.lng,
+    radiusMeter: nextRadiusMeter,
+  };
+}
+
 
 

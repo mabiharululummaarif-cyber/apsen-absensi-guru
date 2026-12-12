@@ -889,6 +889,168 @@ describe('Firestore Security Rules Runtime: /absensi/{absenId}', () => {
       }),
     );
   });
+
+  test('penyesuaian tahap awal radius 50 m: jarak 10 m, 30 m, 50 m diterima; > 50 m dan akurasi > 25 m ditolak untuk Datang & Pulang; koordinat tidak berubah saat radius diperbarui', async () => {
+    const adminUid = 'admin-radius-50';
+    const uidDatang10 = 'guru-r50-10';
+    const uidDatang30 = 'guru-r50-30';
+    const uidDatang50 = 'guru-r50-50';
+    const uidDatangOver = 'guru-r50-over';
+    const uidPulang50 = 'guru-r50-pulang';
+    const todayWita = formatWitaDateKey(new Date());
+
+    await seedUser(adminUid, {
+      namaLengkap: 'Admin Utama',
+      email: ADMIN_EMAIL,
+      role: 'admin',
+      status: 'active',
+    });
+    for (const item of [
+      { uid: uidDatang10, email: 'g10@example.com', name: 'Guru Sepuluh' },
+      { uid: uidDatang30, email: 'g30@example.com', name: 'Guru Tiga Puluh' },
+      { uid: uidDatang50, email: 'g50@example.com', name: 'Guru Lima Puluh' },
+      { uid: uidDatangOver, email: 'gover@example.com', name: 'Guru Luar Area' },
+      { uid: uidPulang50, email: 'gpulang@example.com', name: 'Guru Pulang 50' },
+    ]) {
+      await seedUser(item.uid, {
+        namaLengkap: item.name,
+        email: item.email,
+        role: 'guru',
+        status: 'active',
+      });
+    }
+
+    await seedSchoolLocation(DEFAULT_SCHOOL_LAT, DEFAULT_SCHOOL_LNG, 15);
+    const adminDb = testEnv
+      .authenticatedContext(adminUid, {
+        email: ADMIN_EMAIL,
+        email_verified: true,
+      })
+      .firestore();
+
+    // Admin memperbarui radius ke 50 m sambil mempertahankan koordinat sekolah lama
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah'), {
+        lat: DEFAULT_SCHOOL_LAT,
+        lng: DEFAULT_SCHOOL_LNG,
+        radiusMeter: 50,
+        diaturOlehUid: adminUid,
+        diaturOlehEmail: ADMIN_EMAIL,
+        diaturPada: serverTimestamp(),
+      }),
+    );
+    const updatedLocSnap = await assertSucceeds(
+      getDoc(doc(adminDb, 'pengaturan', 'lokasiSekolah')),
+    );
+    assert.equal(updatedLocSnap.data()?.lat, DEFAULT_SCHOOL_LAT);
+    assert.equal(updatedLocSnap.data()?.lng, DEFAULT_SCHOOL_LNG);
+    assert.equal(updatedLocSnap.data()?.radiusMeter, 50);
+
+    // Seed satu absen datang untuk menguji Absen Pulang pada 10/30/50 m dan > 50 m
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const rootDb = context.firestore();
+      await setDoc(doc(rootDb, 'absensi', `${uidPulang50}_${todayWita}`), {
+        uid: uidPulang50,
+        namaLengkap: 'Guru Pulang 50',
+        email: 'gpulang@example.com',
+        tanggal: todayWita,
+        waktuDatang: Timestamp.now(),
+        lokasiDatang: {
+          lat: DEFAULT_SCHOOL_LAT + 0.0002697,
+          lng: DEFAULT_SCHOOL_LNG,
+          akurasiMeter: 12,
+        },
+      });
+    });
+
+    const db10 = testEnv
+      .authenticatedContext(uidDatang10, { email: 'g10@example.com', email_verified: true })
+      .firestore();
+    const db30 = testEnv
+      .authenticatedContext(uidDatang30, { email: 'g30@example.com', email_verified: true })
+      .firestore();
+    const db50 = testEnv
+      .authenticatedContext(uidDatang50, { email: 'g50@example.com', email_verified: true })
+      .firestore();
+    const dbOver = testEnv
+      .authenticatedContext(uidDatangOver, { email: 'gover@example.com', email_verified: true })
+      .firestore();
+    const dbPulang = testEnv
+      .authenticatedContext(uidPulang50, { email: 'gpulang@example.com', email_verified: true })
+      .firestore();
+
+    // Datang pada 10 m, 30 m, dan batas 50 m diterima; > 50 m dan akurasi > 25 m ditolak
+    await assertSucceeds(
+      setDoc(doc(db10, 'absensi', `${uidDatang10}_${todayWita}`), {
+        uid: uidDatang10,
+        namaLengkap: 'Guru Sepuluh',
+        email: 'g10@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: { lat: DEFAULT_SCHOOL_LAT + 0.0000899, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 15 },
+      }),
+    );
+    await assertSucceeds(
+      setDoc(doc(db30, 'absensi', `${uidDatang30}_${todayWita}`), {
+        uid: uidDatang30,
+        namaLengkap: 'Guru Tiga Puluh',
+        email: 'g30@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: { lat: DEFAULT_SCHOOL_LAT + 0.0002697, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 20 },
+      }),
+    );
+    await assertSucceeds(
+      setDoc(doc(db50, 'absensi', `${uidDatang50}_${todayWita}`), {
+        uid: uidDatang50,
+        namaLengkap: 'Guru Lima Puluh',
+        email: 'g50@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: { lat: DEFAULT_SCHOOL_LAT + 0.00044966, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 25 },
+      }),
+    );
+    await assertFails(
+      setDoc(doc(dbOver, 'absensi', `${uidDatangOver}_${todayWita}`), {
+        uid: uidDatangOver,
+        namaLengkap: 'Guru Luar Area',
+        email: 'gover@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: { lat: DEFAULT_SCHOOL_LAT + 0.0005, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 10 },
+      }),
+    );
+    await assertFails(
+      setDoc(doc(dbOver, 'absensi', `${uidDatangOver}_${todayWita}`), {
+        uid: uidDatangOver,
+        namaLengkap: 'Guru Luar Area',
+        email: 'gover@example.com',
+        tanggal: todayWita,
+        waktuDatang: serverTimestamp(),
+        lokasiDatang: { lat: DEFAULT_SCHOOL_LAT + 0.0000899, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 26 },
+      }),
+    );
+
+    // Pulang pada > 50 m dan akurasi > 25 m ditolak; batas 50 m diterima
+    await assertFails(
+      updateDoc(doc(dbPulang, 'absensi', `${uidPulang50}_${todayWita}`), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: { lat: DEFAULT_SCHOOL_LAT + 0.0005, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 10 },
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(dbPulang, 'absensi', `${uidPulang50}_${todayWita}`), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: { lat: DEFAULT_SCHOOL_LAT + 0.0000899, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 26 },
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(dbPulang, 'absensi', `${uidPulang50}_${todayWita}`), {
+        waktuPulang: serverTimestamp(),
+        lokasiPulang: { lat: DEFAULT_SCHOOL_LAT + 0.00044966, lng: DEFAULT_SCHOOL_LNG, akurasiMeter: 15 },
+      }),
+    );
+  });
 });
 
 describe('Firestore Security Rules Runtime: /users/{userId} - Kontrol Update Guru Pending & Rejected', () => {

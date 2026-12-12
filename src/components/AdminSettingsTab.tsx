@@ -24,8 +24,10 @@ import {
   POOR_GPS_ACCURACY_WARNING,
   SCHOOL_CANDIDATE_CONFIRMATION_MESSAGE,
   SCHOOL_LOCATION_CONFIRMATION_MESSAGE,
+  SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE,
   SCHOOL_LOCATION_RESET_CONFIRMATION_MESSAGE,
   buildGoogleMapsLocationUrl,
+  buildRadiusOnlyUpdateCoordinates,
   classifyCoordinateVerificationStatus,
   formatAccuracyMeters,
   formatCoordinate6,
@@ -371,11 +373,15 @@ export default function AdminSettingsTab({
     }
 
     if (savedLocation) {
+      const radiusOnlyUpdate = buildRadiusOnlyUpdateCoordinates(
+        savedLocation,
+        parsedRadius,
+      );
       setConfirmAction({
         kind: 'save_active_radius',
-        lat: savedLocation.lat,
-        lng: savedLocation.lng,
-        radiusMeter: parsedRadius,
+        lat: radiusOnlyUpdate.lat,
+        lng: radiusOnlyUpdate.lng,
+        radiusMeter: radiusOnlyUpdate.radiusMeter,
       });
       return;
     }
@@ -711,7 +717,9 @@ export default function AdminSettingsTab({
                 </dd>
               </div>
               <div className="rounded-lg bg-bg-surface border border-border-card px-3.5 py-2.5">
-                <dt className="text-xs font-bold text-text-muted">Radius</dt>
+                <dt className="text-xs font-bold text-text-muted">
+                  Radius Aktif
+                </dt>
                 <dd className="mt-0.5 font-extrabold text-heading tabular-nums">
                   {savedLocation.radiusMeter} meter
                 </dd>
@@ -733,6 +741,9 @@ export default function AdminSettingsTab({
                 </dd>
               </div>
             </dl>
+            <p className="text-xs font-semibold text-text-muted">
+              {SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE}
+            </p>
           </div>
         )}
 
@@ -1142,8 +1153,8 @@ export default function AdminSettingsTab({
               className="w-full h-11 px-3.5 rounded-xl border border-border-input bg-bg-surface text-sm font-bold text-heading tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary disabled:opacity-60"
             />
             <p className="text-xs font-semibold text-text-muted">
-              Rekomendasi ceklok {DEFAULT_RADIUS_METER} meter (minimal{' '}
-              {MIN_RADIUS_METER} m, maksimal {MAX_RADIUS_METER} m).
+              {SCHOOL_LOCATION_RADIUS_HELPER_MESSAGE} (Rentang pengaturan{' '}
+              {MIN_RADIUS_METER}–{MAX_RADIUS_METER} m).
             </p>
             {(radiusError ||
               (hasEditedRadiusRef.current && currentRadiusValidationError)) && (
